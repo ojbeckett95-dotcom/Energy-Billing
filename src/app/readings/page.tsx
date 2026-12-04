@@ -89,7 +89,7 @@ export default function ReadingsPage() {
       const r = await fetch("/api/modbus/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ip: meter.meterIp, port: meter.meterPort, unitId: meter.meterUnitId, t1Register: meter.meterT1Register, t2Register: meter.meterT2Register }),
+        body: JSON.stringify({ ip: meter.meterIp, port: meter.meterPort, unitId: meter.meterUnitId, t1Register: meter.meterT1Register, t2Register: meter.meterT2Register, t3Register: meter.meterT3Register, t4Register: meter.meterT4Register }),
       });
       const result = await r.json();
       if (result.success) {

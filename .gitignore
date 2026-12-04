@@ -50,3 +50,7 @@ nul
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# electron build output
+/_scheduler_node_modules
+scheduler.log

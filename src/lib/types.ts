@@ -35,6 +35,16 @@ export interface Meter {
   meterT4Register?: number;
   registerType?: ModbusRegisterType; // default "holding"
   dataType?: ModbusDataType;         // default "float32"
+  hourRegister?: number;   // Modbus register to write current hour to (time sync)
+  minuteRegister?: number; // Modbus register to write current minute to (time sync)
+  nightRateStartHour?: number;         // Night rate start hour value (0-23)
+  nightRateStartMinute?: number;       // Night rate start minute value (0-59)
+  nightRateEndHour?: number;           // Night rate end hour value (0-23)
+  nightRateEndMinute?: number;         // Night rate end minute value (0-59)
+  nightRateStartHourRegister?: number;  // Modbus register for night rate start hour
+  nightRateStartMinuteRegister?: number;// Modbus register for night rate start minute
+  nightRateEndHourRegister?: number;    // Modbus register for night rate end hour
+  nightRateEndMinuteRegister?: number;  // Modbus register for night rate end minute
   notes?: string;
 }
 
@@ -74,6 +84,32 @@ export interface MeterReading {
   notes?: string;
 }
 
+export interface BillSegment {
+  tariffRateId: string;
+  tariffName: string;
+  periodStart: string;
+  periodEnd: string;
+  days: number;
+  tariff1Usage: number;
+  tariff2Usage: number;
+  tariff3Usage?: number;
+  tariff4Usage?: number;
+  tariff1Cost: number;
+  tariff2Cost: number;
+  tariff3Cost?: number;
+  tariff4Cost?: number;
+  standingCharge: number;
+  tariff1RatePerKwh: number;
+  tariff2RatePerKwh: number;
+  tariff3RatePerKwh?: number;
+  tariff4RatePerKwh?: number;
+  standingChargePerDay: number;
+  tariff1Label: string;
+  tariff2Label: string;
+  tariff3Label?: string;
+  tariff4Label?: string;
+}
+
 export interface Bill {
   id: string;
   customerId: string;
@@ -101,6 +137,7 @@ export interface Bill {
   pdfBase64?: string;
   pdfFilePath?: string; // absolute path to saved PDF file (used when pdfStoragePath is configured)
   emailError?: string; // set when auto-billing email failed to send
+  segments?: BillSegment[]; // tariff-split segments within this billing period
 }
 
 export interface BrandingSettings {
@@ -168,6 +205,13 @@ export interface AuthSettings {
   sessionSecret: string;   // HMAC-SHA256 signing key for session tokens
 }
 
+export interface MeterReadingFailure {
+  meterId: string;
+  meterName: string;
+  error: string;
+  timestamp: string;
+}
+
 export interface AppData {
   customers: Customer[];
   meters: Meter[];
@@ -179,4 +223,5 @@ export interface AppData {
   emailSettings: EmailSettings;
   schedulerSettings: SchedulerSettings;
   authSettings: AuthSettings;
+  meterReadingFailures?: MeterReadingFailure[];
 }

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, writeData, generateBillId, saveBillPDFToFile } from "@/lib/db";
+import { readData, writeData, generateBillId, saveBillPDFToFile, calculateSegmentedBill, getActiveTariffId } from "@/lib/db";
 import { generateBillPDF } from "@/lib/pdf-generator";
 import type { Bill } from "@/lib/types";
 
@@ -63,42 +63,29 @@ export async function POST(req: NextRequest) {
   const customer = data.customers.find((c) => c.id === body.customerId);
   if (!customer) return NextResponse.json({ error: "Customer not found" }, { status: 404 });
 
-  const tariff = data.tariffRates.find((t) => t.id === body.tariffRateId);
-  if (!tariff) return NextResponse.json({ error: "Tariff not found" }, { status: 404 });
-
   const openingReading = data.meterReadings.find((r) => r.id === body.openingReadingId);
   if (!openingReading) return NextResponse.json({ error: "Opening reading not found" }, { status: 404 });
 
   const closingReading = data.meterReadings.find((r) => r.id === body.closingReadingId);
   if (!closingReading) return NextResponse.json({ error: "Closing reading not found" }, { status: 404 });
 
-  // Calculate usage
-  const tariff1Usage = Math.max(0, closingReading.tariff1Kwh - openingReading.tariff1Kwh);
-  const tariff2Usage = tariff.tariff2Enabled !== false
-    ? Math.max(0, closingReading.tariff2Kwh - openingReading.tariff2Kwh)
-    : 0;
-  const tariff3Usage = tariff.tariff3Enabled
-    ? Math.max(0, (closingReading.tariff3Kwh ?? 0) - (openingReading.tariff3Kwh ?? 0))
-    : 0;
-  const tariff4Usage = tariff.tariff4Enabled
-    ? Math.max(0, (closingReading.tariff4Kwh ?? 0) - (openingReading.tariff4Kwh ?? 0))
-    : 0;
-
-  // Calculate costs
-  const tariff1Cost = tariff1Usage * tariff.tariff1RatePerKwh;
-  const tariff2Cost = tariff2Usage * tariff.tariff2RatePerKwh;
-  const tariff3Cost = tariff3Usage * (tariff.tariff3RatePerKwh ?? 0);
-  const tariff4Cost = tariff4Usage * (tariff.tariff4RatePerKwh ?? 0);
-
-  const billingDays = Math.ceil(
-    (new Date(body.billingPeriodEnd).getTime() - new Date(body.billingPeriodStart).getTime()) /
-      (1000 * 60 * 60 * 24)
+  // Use segmented billing to handle tariff changes within the billing period
+  const segResult = calculateSegmentedBill(
+    body.customerId, body.meterId,
+    body.billingPeriodStart, body.billingPeriodEnd,
+    openingReading, closingReading, data,
   );
-  const standingCharge = billingDays * tariff.standingChargePerDay;
+  if ("error" in segResult) {
+    return NextResponse.json({ error: segResult.error }, { status: 400 });
+  }
 
-  const subtotal = tariff1Cost + tariff2Cost + tariff3Cost + tariff4Cost + standingCharge;
-  const vat = subtotal * (tariff.vatRate / 100);
-  const total = subtotal + vat;
+  const { segments, tariff1Usage, tariff2Usage, tariff3Usage, tariff4Usage,
+          tariff1Cost, tariff2Cost, tariff3Cost, tariff4Cost,
+          standingCharge, subtotal, vat, total } = segResult;
+
+  // calculateSegmentedBill guarantees at least one segment when no error
+  const tariff = segments[0]!.tariffRateId ? data.tariffRates.find((t) => t.id === segments[0]!.tariffRateId) : undefined;
+  if (!tariff) return NextResponse.json({ error: "No tariff plan found for this period" }, { status: 400 });
 
   const meter = body.meterId ? data.meters.find(m => m.id === body.meterId) : undefined;
   const generatedAt = new Date();
@@ -107,23 +94,22 @@ export async function POST(req: NextRequest) {
     id: generateBillId(customer.accountNumber, meter?.serialNumber, generatedAt),
     customerId: body.customerId,
     ...(body.meterId && { meterId: body.meterId }),
-    tariffRateId: body.tariffRateId,
+    tariffRateId: segments[0]!.tariffRateId || body.tariffRateId,
     billingPeriodStart: body.billingPeriodStart,
     billingPeriodEnd: body.billingPeriodEnd,
     openingReadingId: body.openingReadingId,
     closingReadingId: body.closingReadingId,
-    tariff1Usage,
-    tariff2Usage,
-    ...(tariff.tariff3Enabled && { tariff3Usage, tariff3Cost }),
-    ...(tariff.tariff4Enabled && { tariff4Usage, tariff4Cost }),
-    tariff1Cost,
-    tariff2Cost,
+    tariff1Usage, tariff2Usage,
+    ...((tariff?.tariff3Enabled || segResult.tariff3Usage) ? { tariff3Usage, tariff3Cost } : {}),
+    ...((tariff?.tariff4Enabled || segResult.tariff4Usage) ? { tariff4Usage, tariff4Cost } : {}),
+    tariff1Cost, tariff2Cost,
     standingCharge,
     subtotal,
     vat,
     total,
     status: "draft",
     generatedAt: generatedAt.toISOString(),
+    ...(segments.length > 1 ? { segments } : {}),
   };
 
   // Generate PDF

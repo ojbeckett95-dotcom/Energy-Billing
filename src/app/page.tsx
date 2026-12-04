@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
-import { Users, FileText, Zap, Activity, TrendingUp, Clock, CheckCircle, Send } from "lucide-react";
+import { Users, FileText, Zap, Activity, TrendingUp, Clock, CheckCircle, Send, AlertTriangle } from "lucide-react";
 import Link from "next/link";
 import AppShell from "@/components/AppShell";
 import { format } from "date-fns";
@@ -26,6 +26,12 @@ interface DashboardData {
     billingPeriodEnd: string;
   }>;
   monthlyRevenue: Array<{ label: string; revenue: number }>;
+  recentFailures: Array<{
+    meterId: string;
+    meterName: string;
+    error: string;
+    timestamp: string;
+  }>;
 }
 
 const statusColors: Record<string, string> = {
@@ -36,12 +42,27 @@ const statusColors: Record<string, string> = {
 
 export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
+  const [lastUpdate, setLastUpdate] = useState<string>("");
+
+  async function load() {
+    try {
+      const r = await fetch("/api/dashboard");
+      const d = await r.json();
+      setData(d);
+      setLastUpdate(new Date().toLocaleTimeString());
+    } catch { /* ignore */ }
+  }
 
   useEffect(() => {
-    fetch("/api/dashboard")
-      .then((r) => r.json())
-      .then(setData);
+    load();
+    const id = setInterval(load, 10_000);
+    return () => clearInterval(id);
   }, []);
+
+  async function clearAlerts() {
+    await fetch("/api/modbus/clear-failures", { method: "POST" });
+    await load();
+  }
 
   if (!data) {
     return (
@@ -64,9 +85,12 @@ export default function DashboardPage() {
     <AppShell>
       <div className="p-8">
         {/* Header */}
-        <div className="mb-8">
-          <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
-          <p className="text-slate-500 text-sm mt-1">Energy billing overview</p>
+        <div className="mb-8 flex items-center justify-between">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
+            <p className="text-slate-500 text-sm mt-1">Energy billing overview</p>
+          </div>
+          <span className="text-xs text-slate-400">Updated: {lastUpdate}</span>
         </div>
 
         {/* Stats cards */}
@@ -148,6 +172,34 @@ export default function DashboardPage() {
             </div>
           </div>
         </div>
+
+        {/* Alerts — recent meter reading failures */}
+        {data.recentFailures.length > 0 && (
+          <div className="bg-white rounded-xl border border-red-100 p-6 mb-6">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-500" />
+                <h2 className="text-base font-semibold text-red-800">Meter Reading Alerts</h2>
+                <span className="text-xs text-red-500 ml-1">({data.recentFailures.length} recent failure{data.recentFailures.length !== 1 ? "s" : ""})</span>
+              </div>
+              <button onClick={clearAlerts} className="text-xs text-red-600 hover:text-red-800 font-medium px-2.5 py-1 rounded border border-red-200 hover:bg-red-50 transition-colors">
+                Clear all
+              </button>
+            </div>
+            <div className="space-y-2">
+              {data.recentFailures.map((f, i) => (
+                <div key={i} className="flex items-start gap-3 text-sm p-2.5 rounded-lg bg-red-50">
+                  <AlertTriangle className="w-3.5 h-3.5 text-red-400 mt-0.5 flex-shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <span className="font-medium text-red-800">{f.meterName}</span>
+                    <span className="text-red-600 ml-1.5">— {f.error}</span>
+                  </div>
+                  <span className="text-xs text-red-400 flex-shrink-0">{format(new Date(f.timestamp), "dd/MM HH:mm")}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Recent bills */}
         <div className="bg-white rounded-xl border border-slate-100 p-6">

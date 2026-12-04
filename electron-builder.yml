@@ -19,6 +19,10 @@ extraResources:
       - "**/*"
   - from: scheduler.cjs
     to: app/scheduler.cjs
+  - from: _scheduler_node_modules
+    to: app/node_modules
+    filter:
+      - "**/*"
   - from: public
     to: app/public
     filter:
@@ -31,6 +35,7 @@ asarUnpack:
 
 # Windows NSIS installer
 win:
+  icon: build-resources/icon.ico
   target:
     - target: nsis
       arch:

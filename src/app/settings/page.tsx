@@ -25,7 +25,7 @@ export default function SystemSettingsPage() {
   const [ip, setIp] = useState("");
   const [port, setPort] = useState("502");
   const [unitId, setUnitId] = useState("1");
-  const [result, setResult] = useState<{ success: boolean; tariff1Kwh?: number; tariff2Kwh?: number; error?: string } | null>(null);
+  const [result, setResult] = useState<{ success: boolean; tariff1Kwh?: number; tariff2Kwh?: number; tariff3Kwh?: number; tariff4Kwh?: number; error?: string } | null>(null);
   const [testing, setTesting] = useState(false);
 
   const [scheduler, setScheduler] = useState<SchedulerSettings>(DEFAULT_SCHEDULER);
@@ -587,6 +587,8 @@ export default function SystemSettingsPage() {
                   <p className="font-semibold mb-1">Connection successful!</p>
                   <p>Tariff 1: <strong>{result.tariff1Kwh} kWh</strong></p>
                   <p>Tariff 2: <strong>{result.tariff2Kwh} kWh</strong></p>
+                  {result.tariff3Kwh !== undefined && <p>Tariff 3: <strong>{result.tariff3Kwh} kWh</strong></p>}
+                  {result.tariff4Kwh !== undefined && <p>Tariff 4: <strong>{result.tariff4Kwh} kWh</strong></p>}
                 </div>
               ) : (
                 <p className="text-sm text-red-700"><strong>Error:</strong> {result.error}</p>
@@ -615,6 +617,8 @@ export default function SystemSettingsPage() {
             <tbody className="divide-y divide-slate-50 text-slate-700">
               <tr><td className="py-2">Tariff 1 Import (kWh)</td><td className="py-2 font-mono">342</td><td className="py-2 font-mono text-blue-600">METER_T1_REGISTER</td></tr>
               <tr><td className="py-2">Tariff 2 Import (kWh)</td><td className="py-2 font-mono">344</td><td className="py-2 font-mono text-blue-600">METER_T2_REGISTER</td></tr>
+              <tr><td className="py-2">Tariff 3 Import (kWh)</td><td className="py-2 font-mono">—</td><td className="py-2 font-mono text-blue-600">—</td></tr>
+              <tr><td className="py-2">Tariff 4 Import (kWh)</td><td className="py-2 font-mono">—</td><td className="py-2 font-mono text-blue-600">—</td></tr>
             </tbody>
           </table>
           <p className="text-xs text-slate-400 mt-3">Values are read as 32-bit IEEE 754 floats across two consecutive holding registers.</p>
