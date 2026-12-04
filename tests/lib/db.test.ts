@@ -89,9 +89,13 @@ describe("readData / writeData", () => {
     expect(data.bills).toEqual([]);
   });
 
-  it("falls back to defaults when the data file is corrupt", () => {
+  it("moves a corrupt data file aside and throws instead of using defaults", async () => {
+    const { DataCorruptError } = await import("@/lib/db");
     fs.writeFileSync(DATA_FILE, "{ not json", "utf-8");
-    expect(readData().customers).toEqual([]);
+    expect(() => readData()).toThrow(DataCorruptError);
+    expect(fs.existsSync(DATA_FILE)).toBe(false);
+    const dir = path.dirname(DATA_FILE);
+    expect(fs.readdirSync(dir).some(f => f.startsWith(path.basename(DATA_FILE) + ".corrupt-"))).toBe(true);
   });
 });
 

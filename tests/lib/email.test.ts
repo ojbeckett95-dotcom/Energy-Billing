@@ -8,6 +8,8 @@ const createTransport = vi.fn(() => ({ sendMail, verify }));
 vi.mock("nodemailer", () => ({ default: { createTransport } }));
 
 const { sendBillEmail, sendBillEmailFailureNotification, testSmtpConnection } = await import("@/lib/email");
+const { formatDate } = await import("@/lib/format-date");
+const d = (iso: string) => formatDate(iso);
 
 const bill: Bill = {
   id: "acc1-12345-07032025",
@@ -94,7 +96,7 @@ describe("sendBillEmail", () => {
     const msg = sendMail.mock.calls[0][0];
     expect(msg.from).toBe('"Energy Billing" <billing@energy.test>');
     expect(msg.to).toBe("bob@example.com");
-    expect(msg.subject).toBe("Bill for Bob & Sons <Ltd> - 01/02/2025 – 28/02/2025");
+    expect(msg.subject).toBe(`Bill for Bob & Sons <Ltd> - ${d("2025-02-01")} – ${d("2025-02-28")}`);
     expect(msg.text).toContain("Total: £47.25");
     expect(msg.text).toContain("Meter: SN-1");
     expect(msg.attachments).toEqual([
@@ -104,7 +106,7 @@ describe("sendBillEmail", () => {
 
   it("adds the payment terms to the generation date to get the due date", async () => {
     await sendBillEmail(bill, customer, branding, emailSettings, new Uint8Array(), meter);
-    expect(sendMail.mock.calls[0][0].text).toContain("Due: 15/03/2025");
+    expect(sendMail.mock.calls[0][0].text).toContain(`Due: ${d("2025-03-15")}`);
   });
 
   it("escapes substituted values in the HTML body but keeps them raw in the text body", async () => {
@@ -158,7 +160,7 @@ describe("sendBillEmail", () => {
       new Uint8Array(),
       meter
     );
-    expect(sendMail.mock.calls[0][0].subject).toContain("not-a-date – 28/02/2025");
+    expect(sendMail.mock.calls[0][0].subject).toContain(`not-a-date – ${d("2025-02-28")}`);
   });
 
   it("reports the transport error instead of throwing", async () => {
@@ -186,7 +188,7 @@ describe("sendBillEmailFailureNotification", () => {
     expect(msg.subject).toBe("[Action Required] Failed to send bill to Bob & Sons <Ltd>");
     expect(msg.text).toContain("mailbox full");
     expect(msg.text).toContain("Total:           £47.25");
-    expect(msg.text).toContain("01/02/2025 – 28/02/2025");
+    expect(msg.text).toContain(`${d("2025-02-01")} – ${d("2025-02-28")}`);
   });
 
   it("does nothing when SMTP is not configured", async () => {

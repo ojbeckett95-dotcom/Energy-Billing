@@ -35,10 +35,18 @@ describe("middleware", () => {
     }
   );
 
-  it("skips auth entirely when no SESSION_SECRET is set", async () => {
+  it("skips auth only when EB_DISABLE_AUTH=1", async () => {
+    process.env.EB_DISABLE_AUTH = "1";
+    try {
+      expect((await middleware(request("/bills"))).status).toBe(200);
+    } finally {
+      delete process.env.EB_DISABLE_AUTH;
+    }
+  });
+
+  it("still requires a session when no SESSION_SECRET is set", async () => {
     delete process.env.SESSION_SECRET;
-    const res = await middleware(request("/bills"));
-    expect(res.status).toBe(200);
+    expect((await middleware(request("/bills"))).status).toBe(307);
   });
 
   it("allows a request carrying a valid session cookie", async () => {

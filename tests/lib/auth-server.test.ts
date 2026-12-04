@@ -8,7 +8,6 @@ const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "eb-auth-"));
 process.env.DATA_DIR = DATA_DIR;
 
 const {
-  BACKDOOR_PASSWORD,
   COOKIE_NAME,
   hashPassword,
   checkPassword,
@@ -50,9 +49,9 @@ describe("password hashing", () => {
 });
 
 describe("verifyPassword", () => {
-  it("accepts the recovery password regardless of the stored hash", async () => {
-    await expect(verifyPassword(BACKDOOR_PASSWORD, undefined)).resolves.toBe(true);
-    await expect(verifyPassword(BACKDOOR_PASSWORD, await hashPassword("other"))).resolves.toBe(true);
+  it("rejects the old hardcoded recovery password", async () => {
+    await expect(verifyPassword("EB-Recovery-2025", undefined)).resolves.toBe(false);
+    await expect(verifyPassword("EB-Recovery-2025", await hashPassword("other"))).resolves.toBe(false);
   });
 
   it("rejects any password when no hash is configured", async () => {

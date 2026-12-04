@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import zlib from "zlib";
 import { PDFDocument, PDFRawStream } from "pdf-lib";
 import { generateBillPDF } from "@/lib/pdf-generator";
+import { formatDate } from "@/lib/format-date";
 import type { Bill, BrandingSettings, Customer, Meter, MeterReading, TariffRate } from "@/lib/types";
 
 /** A 1x1 transparent PNG. */
@@ -150,9 +151,9 @@ describe("generateBillPDF", () => {
     expect(text).toContain("Acme Ltd");
     expect(text).toContain("Account: ACC-1");
     expect(text).toContain("ACC1-87654-01032025"); // invoice number, uppercased
-    expect(text).toContain("01/03/2025"); // issue date
-    expect(text).toContain("15/03/2025"); // due date = issue + 14 payment term days
-    expect(text).toContain("01/02/2025");
+    expect(text).toContain(formatDate("2025-03-01")); // issue date
+    expect(text).toContain(formatDate("2025-03-15")); // due date = issue + 14 payment term days
+    expect(text).toContain(formatDate("2025-02-01"));
     expect(text).toContain("Thanks for your business");
   });
 
@@ -233,7 +234,7 @@ describe("generateBillPDF", () => {
 
   it("shows the tariff end date when the rate has one", async () => {
     const text = await extractText(await render({ tariff: { effectiveTo: "2025-12-31" } }));
-    expect(text).toContain("Rates effective from 01/01/2025 to 31/12/2025");
+    expect(text).toContain(`Rates effective from ${formatDate("2025-01-01")} to ${formatDate("2025-12-31")}`);
   });
 
   it("embeds a data-URL logo image", async () => {
