@@ -38,6 +38,11 @@ export async function GET() {
     return { label, revenue };
   });
 
+  // Recent meter reading failures (last 10)
+  const recentFailures = (data.meterReadingFailures ?? [])
+    .slice(-10)
+    .reverse();
+
   return NextResponse.json({
     totalCustomers,
     totalBills,
@@ -49,5 +54,6 @@ export async function GET() {
     activeTariffs,
     recentBills,
     monthlyRevenue,
+    recentFailures,
   });
 }

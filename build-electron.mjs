@@ -124,6 +124,51 @@ run(
   "Bundle scheduler.ts → scheduler.cjs"
 );
 
+// ── 4.5. Copy modbus-serial and its deps into standalone node_modules ──────
+// scheduler.cjs is externalized from modbus-serial (native bindings),
+// so it needs the package tree available at runtime.
+console.log("\n▶ Copying modbus-serial dependency tree into standalone...");
+const standaloneNodeModules = path.join(standalone, "node_modules");
+fs.mkdirSync(standaloneNodeModules, { recursive: true });
+
+// Resolve the full dependency tree of modbus-serial
+const resolved = new Set();
+function collectDeps(pkgName) {
+  if (resolved.has(pkgName)) return;
+  const pkgJsonPath = path.join(__dirname, "node_modules", pkgName, "package.json");
+  if (!fs.existsSync(pkgJsonPath)) return;
+  resolved.add(pkgName);
+  const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8"));
+  const allDeps = { ...pkg.dependencies, ...pkg.peerDependencies };
+  for (const dep of Object.keys(allDeps)) {
+    collectDeps(dep);
+  }
+}
+collectDeps("modbus-serial");
+
+let copiedCount = 0;
+for (const name of resolved) {
+  const src = path.join(__dirname, "node_modules", name);
+  const dest = path.join(standaloneNodeModules, name);
+  if (!fs.existsSync(dest)) {
+    copyDir(src, dest);
+    copiedCount++;
+  }
+}
+console.log(`  Copied ${copiedCount} package(s) (total: ${resolved.size} in tree).`);
+
+// Also copy into a scheduler-accessible node_modules folder next to scheduler.cjs
+const schedulerNodeModules = path.join(__dirname, "_scheduler_node_modules");
+fs.mkdirSync(schedulerNodeModules, { recursive: true });
+for (const name of resolved) {
+  const src = path.join(__dirname, "node_modules", name);
+  const dest = path.join(schedulerNodeModules, name);
+  if (!fs.existsSync(dest)) {
+    copyDir(src, dest);
+  }
+}
+console.log(`  Also copied to ${schedulerNodeModules} for scheduler.cjs access.`);
+
 // ── 5. Compile electron/ → dist-electron/ ────────────────────────────────────
 run("bunx tsc -p tsconfig.electron.json", "Compile electron/ → dist-electron/");
 

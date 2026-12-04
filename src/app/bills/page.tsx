@@ -328,7 +328,7 @@ export default function BillsPage() {
             <p className="text-slate-500 text-sm">{bills.length === 0 ? "No bills yet." : "No bills match the current filters."}</p>
           </div>
         ) : (
-          <div className="bg-white rounded-xl border border-slate-100 overflow-hidden">
+          <div className="bg-white rounded-xl border border-slate-100 overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 border-b border-slate-100">
                 <tr>
@@ -655,11 +655,26 @@ function BillPreviewModal(
           <Row label="Invoice #" value={bill.id.toUpperCase()} />
           <Row label="Period" value={`${formatDate(bill.billingPeriodStart)} – ${formatDate(bill.billingPeriodEnd)}`} />
           <div className="border-t border-slate-100 pt-3 mt-3">
-            <Row label={`${label(1)} (${bill.tariff1Usage.toFixed(2)} kWh)`} value={`£${bill.tariff1Cost.toFixed(2)}`} />
-            <Row label={`${label(2)} (${bill.tariff2Usage.toFixed(2)} kWh)`} value={`£${bill.tariff2Cost.toFixed(2)}`} />
-            {bill.tariff3Usage !== undefined && <Row label={`${label(3)} (${bill.tariff3Usage.toFixed(2)} kWh)`} value={`£${(bill.tariff3Cost ?? 0).toFixed(2)}`} />}
-            {bill.tariff4Usage !== undefined && <Row label={`${label(4)} (${bill.tariff4Usage.toFixed(2)} kWh)`} value={`£${(bill.tariff4Cost ?? 0).toFixed(2)}`} />}
-            <Row label="Standing Charge" value={`£${bill.standingCharge.toFixed(2)}`} />
+            {(bill.segments && bill.segments.length > 1) ? (
+              bill.segments.map((seg, i) => (
+                <div key={i} className="mb-3">
+                  <p className="text-xs font-semibold text-slate-700 mb-1">{seg.tariffName} ({formatDate(seg.periodStart)} – {formatDate(seg.periodEnd)})</p>
+                  <Row label={`${seg.tariff1Label} (${seg.tariff1Usage.toFixed(2)} kWh)`} value={`£${seg.tariff1Cost.toFixed(2)}`} />
+                  <Row label={`${seg.tariff2Label} (${seg.tariff2Usage.toFixed(2)} kWh)`} value={`£${seg.tariff2Cost.toFixed(2)}`} />
+                  {seg.tariff3Usage !== undefined && <Row label={`${seg.tariff3Label ?? "T3"} (${seg.tariff3Usage.toFixed(2)} kWh)`} value={`£${(seg.tariff3Cost ?? 0).toFixed(2)}`} />}
+                  {seg.tariff4Usage !== undefined && <Row label={`${seg.tariff4Label ?? "T4"} (${seg.tariff4Usage.toFixed(2)} kWh)`} value={`£${(seg.tariff4Cost ?? 0).toFixed(2)}`} />}
+                  <Row label="Standing Charge" value={`£${seg.standingCharge.toFixed(2)}`} />
+                </div>
+              ))
+            ) : (
+              <>
+                <Row label={`${label(1)} (${bill.tariff1Usage.toFixed(2)} kWh)`} value={`£${bill.tariff1Cost.toFixed(2)}`} />
+                <Row label={`${label(2)} (${bill.tariff2Usage.toFixed(2)} kWh)`} value={`£${bill.tariff2Cost.toFixed(2)}`} />
+                {bill.tariff3Usage !== undefined && <Row label={`${label(3)} (${bill.tariff3Usage.toFixed(2)} kWh)`} value={`£${(bill.tariff3Cost ?? 0).toFixed(2)}`} />}
+                {bill.tariff4Usage !== undefined && <Row label={`${label(4)} (${bill.tariff4Usage.toFixed(2)} kWh)`} value={`£${(bill.tariff4Cost ?? 0).toFixed(2)}`} />}
+                <Row label="Standing Charge" value={`£${bill.standingCharge.toFixed(2)}`} />
+              </>
+            )}
             <Row label="Subtotal" value={`£${bill.subtotal.toFixed(2)}`} />
             <Row label="VAT" value={`£${bill.vat.toFixed(2)}`} />
           </div>

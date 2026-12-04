@@ -61,6 +61,12 @@ export const readingSchema = z.object({
   notes: z.string().max(2000).optional(),
 });
 
+// POST /api/readings: tariff 2 may be left blank, and applyMeterOffset=false saves values as entered
+export const readingInputSchema = readingSchema.extend({
+  tariff2Kwh: kwh.optional(),
+  applyMeterOffset: z.boolean().optional(),
+});
+
 export const readingsPatchSchema = idListSchema.extend({
   archived: z.boolean().optional(),
   billedStatus: z.enum(["billed", "unbilled"]).optional(),
@@ -122,6 +128,8 @@ export const modbusReadSchema = z.object({
   unitId: z.number().int().min(0).max(255).optional(),
   t1Register: z.number().int().min(0).max(65535).optional(),
   t2Register: z.number().int().min(0).max(65535).optional(),
+  t3Register: z.number().int().min(0).max(65535).optional(),
+  t4Register: z.number().int().min(0).max(65535).optional(),
   registerType: z.enum(["holding", "input"]).optional(),
   dataType: z.enum(["float32", "float64", "int16", "uint16", "int32", "uint32"]).optional(),
 });

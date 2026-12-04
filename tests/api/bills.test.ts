@@ -168,6 +168,29 @@ describe("POST /api/bills", () => {
     expect(bill.tariff3Cost).toBe(0);
   });
 
+  it("splits the bill into segments when the tariff plan changes mid-period", async () => {
+    const night: TariffRate = { ...tariff, id: "t2", name: "Economy", tariff1RatePerKwh: 0.4, tariff2RatePerKwh: 0.2, standingChargePerDay: 1 };
+    seed({
+      tariffRates: [tariff, night],
+      customerTariffSchedules: [
+        { id: "s1", customerId: "c1", tariffRateId: "t1", effectiveFrom: "2025-01-01" },
+        { id: "s2", customerId: "c1", tariffRateId: "t2", effectiveFrom: "2025-02-15" },
+      ],
+    });
+    const res = await POST(postRequest(validBody));
+    expect(res.status).toBe(201);
+    const bill = (await res.json()) as Bill;
+    expect(bill.segments?.map(s => [s.tariffRateId, s.periodStart, s.periodEnd, s.tariff1Usage, s.tariff2Usage])).toEqual([
+      ["t1", "2025-02-01", "2025-02-15", 50, 20],
+      ["t2", "2025-02-15", "2025-03-01", 50, 10],
+    ]);
+    expect(bill.tariff1Usage).toBe(100);
+    expect(bill.tariff1Cost).toBeCloseTo(35);
+    expect(bill.standingCharge).toBeCloseTo(21);
+    expect(bill.subtotal).toBeCloseTo(60);
+    expect(bill.total).toBeCloseTo(63);
+  });
+
   it("stores the PDF as base64 when no storage path is configured", async () => {
     const bill = (await (await POST(postRequest(validBody))).json()) as Bill;
     expect(bill.pdfBase64).toBe(Buffer.from([37, 80, 68, 70]).toString("base64"));

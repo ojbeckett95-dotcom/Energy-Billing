@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile } from "@/lib/db";
-import { calculateBillCharges } from "@/lib/billing";
+import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "@/lib/db";
 import { generateBillPDF } from "@/lib/pdf-generator";
 import type { Bill } from "@/lib/types";
 
@@ -55,44 +54,70 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
       billingPeriodEnd = closingReading.readingDate.substring(0, 10);
     }
 
-    const activeTariffId = getActiveTariffId(id, billingPeriodStart, data);
-    const tariff = activeTariffId ? data.tariffRates.find((t) => t.id === activeTariffId) : undefined;
-    if (!tariff) {
-      results.push({ meter: meter.name, error: "No tariff plan assigned" });
-      continue;
+    let billTariff: import("@/lib/types").TariffRate | undefined;
+    let newBill: Bill | null = null;
+
+    if (openingReading.id === closingReading.id) {
+      // Standing charge only
+      const activeTariffId = getActiveTariffId(id, billingPeriodStart, data);
+      const tariff = activeTariffId ? data.tariffRates.find((t) => t.id === activeTariffId) : undefined;
+      if (!tariff) {
+        results.push({ meter: meter.name, error: "No tariff plan assigned" });
+        continue;
+      }
+      billTariff = tariff;
+      const billingDays = Math.ceil(
+        (new Date(billingPeriodEnd).getTime() - new Date(billingPeriodStart).getTime()) / (1000 * 60 * 60 * 24),
+      );
+      const standingCharge = billingDays * tariff.standingChargePerDay;
+      const subtotal = standingCharge;
+      const vat = subtotal * (tariff.vatRate / 100);
+      const total = subtotal + vat;
+      const generatedAt = new Date();
+      newBill = {
+        id: generateBillId(customer.accountNumber, meter.serialNumber, generatedAt),
+        customerId: id, meterId: meter.id, tariffRateId: tariff.id,
+        billingPeriodStart, billingPeriodEnd,
+        openingReadingId: openingReading.id, closingReadingId: closingReading.id,
+        tariff1Usage: 0, tariff2Usage: 0, tariff1Cost: 0, tariff2Cost: 0,
+        standingCharge, subtotal, vat, total, status: "draft",
+        generatedAt: generatedAt.toISOString(),
+      };
+    } else {
+      const segResult = calculateSegmentedBill(id, meter.id, billingPeriodStart, billingPeriodEnd, openingReading, closingReading, data);
+      if ("error" in segResult) {
+        results.push({ meter: meter.name, error: segResult.error });
+        continue;
+      }
+      const { segments, tariff1Usage, tariff2Usage, tariff3Usage, tariff4Usage,
+              tariff1Cost, tariff2Cost, tariff3Cost, tariff4Cost,
+              standingCharge, subtotal, vat, total } = segResult;
+      const activeTariffId = segments[0]?.tariffRateId ?? "";
+      const tariff = activeTariffId ? data.tariffRates.find((t) => t.id === activeTariffId) : undefined;
+      billTariff = tariff;
+      const generatedAt = new Date();
+      newBill = {
+        id: generateBillId(customer.accountNumber, meter.serialNumber, generatedAt),
+        customerId: id, meterId: meter.id, tariffRateId: activeTariffId,
+        billingPeriodStart, billingPeriodEnd,
+        openingReadingId: openingReading.id, closingReadingId: closingReading.id,
+        tariff1Usage, tariff2Usage,
+        ...(segResult.tariff3Usage !== undefined ? { tariff3Usage, tariff3Cost } : {}),
+        ...(segResult.tariff4Usage !== undefined ? { tariff4Usage, tariff4Cost } : {}),
+        tariff1Cost, tariff2Cost,
+        standingCharge, subtotal, vat, total, status: "draft",
+        generatedAt: generatedAt.toISOString(),
+        ...(segments.length > 1 ? { segments } : {}),
+      };
     }
 
-    const charges = calculateBillCharges(
-      tariff, openingReading, closingReading, billingPeriodStart, billingPeriodEnd,
-    );
-
-    const generatedAt = new Date();
-    const bill: Bill = {
-      id: generateBillId(customer.accountNumber, meter.serialNumber, generatedAt, data.bills.map(b => b.id)),
-      customerId: id,
-      meterId: meter.id,
-      tariffRateId: tariff.id,
-      billingPeriodStart,
-      billingPeriodEnd,
-      openingReadingId: openingReading.id,
-      closingReadingId: closingReading.id,
-      tariff1Usage: charges.tariff1Usage,
-      tariff2Usage: charges.tariff2Usage,
-      ...(charges.tariff3Usage !== undefined && { tariff3Usage: charges.tariff3Usage, tariff3Cost: charges.tariff3Cost }),
-      ...(charges.tariff4Usage !== undefined && { tariff4Usage: charges.tariff4Usage, tariff4Cost: charges.tariff4Cost }),
-      tariff1Cost: charges.tariff1Cost,
-      tariff2Cost: charges.tariff2Cost,
-      standingCharge: charges.standingCharge,
-      subtotal: charges.subtotal,
-      vat: charges.vat,
-      total: charges.total,
-      status: "draft",
-      generatedAt: generatedAt.toISOString(),
-    };
+    if (!newBill || !billTariff) continue;
+    const tariff = billTariff;
+    const bill = newBill;
 
     // Claim the bill ID and record it before the PDF work, so a PDF failure cannot lose the bill.
     updateData((fresh) => {
-      bill.id = generateBillId(customer.accountNumber, meter.serialNumber, generatedAt, fresh.bills.map(b => b.id));
+      bill.id = generateBillId(customer.accountNumber, meter.serialNumber, new Date(bill.generatedAt), fresh.bills.map(b => b.id));
       fresh.bills.push(bill);
       fresh.meterReadings = fresh.meterReadings.map((r) => {
         if (r.meterId !== meter.id) return r;
