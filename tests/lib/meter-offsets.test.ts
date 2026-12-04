@@ -67,6 +67,10 @@ describe("normalizeMeterInput", () => {
     [{ tariff4OffsetKwh: -(MAX_OFFSET_KWH + 1) }, "T4 offset must be between"],
     [{ meterT3Register: 70000 }, "T3 register must be a whole number"],
     [{ meterT1Register: 1.5 }, "T1 register must be a whole number"],
+    [{ hourRegister: 65536 }, "Hour register must be a whole number from 0 to 65535"],
+    [{ nightRateStartHour: 24 }, "Night rate start hour must be a whole number from 0 to 23"],
+    [{ nightRateEndMinute: 60 }, "Night rate end minute must be a whole number from 0 to 59"],
+    [{ nightRateEndHourRegister: -1 }, "Night rate end hour register must be a whole number"],
   ])("rejects %o", (body, message) => {
     expect(normalizeMeterInput(body)).toContain(message);
   });

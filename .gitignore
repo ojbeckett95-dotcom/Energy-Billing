@@ -25,7 +25,6 @@
 /dist
 /dist-electron
 /scheduler.cjs
-/build-resources
 
 # misc
 .DS_Store
