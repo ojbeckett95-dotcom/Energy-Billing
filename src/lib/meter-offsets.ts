@@ -5,7 +5,7 @@ export type TariffNumber = (typeof TARIFF_NUMBERS)[number];
 
 export interface TariffValues {
   tariff1Kwh: number;
-  tariff2Kwh: number;
+  tariff2Kwh?: number;
   tariff3Kwh?: number;
   tariff4Kwh?: number;
 }

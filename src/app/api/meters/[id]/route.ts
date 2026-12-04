@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, writeData } from "@/lib/db";
+import { readData, writeData, updateData } from "@/lib/db";
 import { normalizeMeterInput, recordOffsetChange, registerKey, offsetKey, TARIFF_NUMBERS } from "@/lib/meter-offsets";
 
 export async function GET(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -15,21 +15,23 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   const body = await req.json();
   const error = normalizeMeterInput(body);
   if (error) return NextResponse.json({ error }, { status: 400 });
-  const data = readData();
-  const idx = data.meters.findIndex((m) => m.id === id);
-  if (idx === -1) return NextResponse.json({ error: "Not found" }, { status: 404 });
-  const updated = { ...data.meters[idx], ...body, id };
-  for (const n of TARIFF_NUMBERS) {
-    if (updated[registerKey(n)] === null) delete updated[registerKey(n)];
-    if (updated[offsetKey(n)] === null) delete updated[offsetKey(n)];
-  }
-  // null or empty string means unassign
-  if (body.customerId === null || body.customerId === "") {
-    delete updated.customerId;
-  }
-  data.meters[idx] = recordOffsetChange(data.meters[idx], updated);
-  writeData(data);
-  return NextResponse.json(data.meters[idx]);
+  const meter = updateData((data) => {
+    const idx = data.meters.findIndex((m) => m.id === id);
+    if (idx === -1) return undefined;
+    const updated = { ...data.meters[idx], ...body, id };
+    for (const n of TARIFF_NUMBERS) {
+      if (updated[registerKey(n)] === null) delete updated[registerKey(n)];
+      if (updated[offsetKey(n)] === null) delete updated[offsetKey(n)];
+    }
+    // null or empty string means unassign
+    if (body.customerId === null || body.customerId === "") {
+      delete updated.customerId;
+    }
+    data.meters[idx] = recordOffsetChange(data.meters[idx], updated);
+    return data.meters[idx];
+  });
+  if (!meter) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  return NextResponse.json(meter);
 }
 
 export async function DELETE(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {

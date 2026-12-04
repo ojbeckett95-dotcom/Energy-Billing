@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, writeData, generateId } from "@/lib/db";
+import { readData, updateData, generateId } from "@/lib/db";
 import type { Meter } from "@/lib/types";
 import { normalizeMeterInput, recordOffsetChange, registerKey, offsetKey, TARIFF_NUMBERS } from "@/lib/meter-offsets";
 
@@ -25,9 +25,7 @@ export async function POST(req: NextRequest) {
     if (body[registerKey(n)] === null) delete body[registerKey(n)];
     if (body[offsetKey(n)] === null) delete body[offsetKey(n)];
   }
-  const data = readData();
   const meter = recordOffsetChange(undefined, { ...(body as Omit<Meter, "id">), id: generateId() });
-  data.meters.push(meter);
-  writeData(data);
+  updateData((data) => { data.meters.push(meter); });
   return NextResponse.json(meter, { status: 201 });
 }
