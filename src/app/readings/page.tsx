@@ -566,7 +566,7 @@ export default function ReadingsPage() {
         {/* Add Reading Modal */}
         {showForm && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between p-6 border-b border-slate-100">
                 <h2 className="text-lg font-semibold text-slate-900">Add Meter Reading</h2>
                 <button onClick={() => setShowForm(false)} className="p-2 rounded-lg hover:bg-slate-100 text-slate-500">✕</button>
@@ -677,7 +677,7 @@ export default function ReadingsPage() {
         {/* Edit Reading Modal */}
         {editReading && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between p-6 border-b border-slate-100">
                 <h2 className="text-lg font-semibold text-slate-900">Edit Reading</h2>
                 <button onClick={() => setEditReading(null)} className="p-2 rounded-lg hover:bg-slate-100 text-slate-500">✕</button>

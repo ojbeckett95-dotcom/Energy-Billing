@@ -153,10 +153,12 @@ export default function MetersPage() {
         body: JSON.stringify({ meterId: m.id }),
       });
       const result = await r.json();
-      if (result.success && result.adjusted) {
-        toast.success(`Connected! T1: ${result.adjusted.tariff1Kwh} kWh | T2: ${result.adjusted.tariff2Kwh} kWh (with offsets; raw T1: ${result.tariff1Kwh} | T2: ${result.tariff2Kwh})`);
-      } else if (result.success) {
-        toast.success(`Connected! T1: ${result.tariff1Kwh} kWh | T2: ${result.tariff2Kwh} kWh`);
+      if (result.success) {
+        const fmt = (v: Record<string, number | undefined>) =>
+          TARIFF_NUMBERS.filter(n => v[`tariff${n}Kwh`] !== undefined).map(n => `T${n}: ${v[`tariff${n}Kwh`]}`).join(" | ");
+        toast.success(result.adjusted
+          ? `Connected! ${fmt(result.adjusted)} kWh (with offsets; raw ${fmt(result)})`
+          : `Connected! ${fmt(result)} kWh`);
       } else {
         toast.error(`Failed: ${result.error}`);
       }
