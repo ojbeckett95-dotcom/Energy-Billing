@@ -46,12 +46,15 @@ async function runAutoReadings() {
       );
 
       if (result.success && result.tariff1Kwh !== undefined && result.tariff2Kwh !== undefined) {
+        const fresh = readData();
+        // Use the latest saved offsets in case the meter was edited while polling
+        const currentMeter = fresh.meters.find((m) => m.id === meter.id) ?? meter;
         const values = applyMeterOffsets({
           tariff1Kwh: result.tariff1Kwh,
           tariff2Kwh: result.tariff2Kwh,
           ...(result.tariff3Kwh !== undefined && { tariff3Kwh: result.tariff3Kwh }),
           ...(result.tariff4Kwh !== undefined && { tariff4Kwh: result.tariff4Kwh }),
-        }, meter);
+        }, currentMeter);
         const reading: MeterReading = {
           id: generateId(),
           customerId: meter.customerId,
@@ -60,11 +63,10 @@ async function runAutoReadings() {
           ...values,
           readMethod: "modbus",
         };
-        const fresh = readData();
         fresh.meterReadings.push(reading);
         writeData(fresh);
         ok++;
-        console.log(`[scheduler]   ✓ ${meter.name}: T1=${reading.tariff1Kwh} T2=${reading.tariff2Kwh} kWh${hasOffsets(meter) ? ` (raw T1=${result.tariff1Kwh} T2=${result.tariff2Kwh}, offsets applied)` : ""}`);
+        console.log(`[scheduler]   ✓ ${meter.name}: T1=${reading.tariff1Kwh} T2=${reading.tariff2Kwh} kWh${hasOffsets(currentMeter) ? ` (raw T1=${result.tariff1Kwh} T2=${result.tariff2Kwh}, offsets applied)` : ""}`);
       } else {
         console.warn(`[scheduler]   ✗ ${meter.name}: ${result.error}`);
       }
