@@ -1,4 +1,4 @@
-import type { Meter } from "./types";
+import type { Meter, MeterOffsetValues } from "./types";
 
 export const TARIFF_NUMBERS = [1, 2, 3, 4] as const;
 export type TariffNumber = (typeof TARIFF_NUMBERS)[number];
@@ -10,12 +10,7 @@ export interface TariffValues {
   tariff4Kwh?: number;
 }
 
-export interface TariffOffsets {
-  tariff1OffsetKwh?: number;
-  tariff2OffsetKwh?: number;
-  tariff3OffsetKwh?: number;
-  tariff4OffsetKwh?: number;
-}
+export type TariffOffsets = MeterOffsetValues;
 
 const kwhKey = (n: TariffNumber) => `tariff${n}Kwh` as const;
 export const offsetKey = (n: TariffNumber) => `tariff${n}OffsetKwh` as const;
@@ -48,4 +43,55 @@ export function applyMeterOffsets<T extends TariffValues>(values: T, meter: Mete
     result[offsetKey(n)] = offset;
   }
   return result as T & TariffOffsets;
+}
+
+export const MAX_OFFSET_KWH = 1_000_000;
+export const LARGE_OFFSET_KWH = 10_000;
+const MAX_REGISTER = 65535;
+export const registerKey = (n: TariffNumber) => `meterT${n}Register` as const;
+
+// Checks offset and register fields of a meter create/update body and rounds offsets
+// to 2 dp in place. null means "clear". Returns an error message, or null if valid.
+export function normalizeMeterInput(body: Record<string, unknown>): string | null {
+  for (const n of TARIFF_NUMBERS) {
+    const v = body[offsetKey(n)];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== "number" || !Number.isFinite(v)) return `T${n} offset must be a number`;
+    if (Math.abs(v) > MAX_OFFSET_KWH) return `T${n} offset must be between -${MAX_OFFSET_KWH.toLocaleString("en-GB")} and ${MAX_OFFSET_KWH.toLocaleString("en-GB")} kWh`;
+    body[offsetKey(n)] = round2(v);
+  }
+  for (const n of TARIFF_NUMBERS) {
+    const v = body[registerKey(n)];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > MAX_REGISTER) {
+      return `T${n} register must be a whole number from 0 to ${MAX_REGISTER}`;
+    }
+  }
+  delete body.offsetHistory;
+  return null;
+}
+
+function nonZeroOffsets(source: TariffOffsets | undefined): TariffOffsets {
+  return Object.fromEntries(
+    TARIFF_NUMBERS.filter((n) => getOffset(source, n) !== 0).map((n) => [offsetKey(n), getOffset(source, n)])
+  );
+}
+
+// Appends an offsetHistory entry to `after` when its offsets differ from `before`.
+export function recordOffsetChange(before: Meter | undefined, after: Meter): Meter {
+  if (TARIFF_NUMBERS.every((n) => getOffset(before, n) === getOffset(after, n))) return after;
+  return {
+    ...after,
+    offsetHistory: [
+      ...(before?.offsetHistory ?? []),
+      { changedAt: new Date().toISOString(), from: nonZeroOffsets(before), to: nonZeroOffsets(after) },
+    ],
+  };
+}
+
+export function describeOffsets(source: TariffOffsets | undefined): string {
+  const parts = TARIFF_NUMBERS.filter((n) => getOffset(source, n) !== 0).map(
+    (n) => `T${n} ${formatOffset(getOffset(source, n))}`
+  );
+  return parts.length ? parts.join(", ") : "none";
 }

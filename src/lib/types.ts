@@ -40,7 +40,21 @@ export interface Meter {
   tariff2OffsetKwh?: number;
   tariff3OffsetKwh?: number;
   tariff4OffsetKwh?: number;
+  offsetHistory?: MeterOffsetChange[]; // oldest first, written by the server
   notes?: string;
+}
+
+export interface MeterOffsetValues {
+  tariff1OffsetKwh?: number;
+  tariff2OffsetKwh?: number;
+  tariff3OffsetKwh?: number;
+  tariff4OffsetKwh?: number;
+}
+
+export interface MeterOffsetChange {
+  changedAt: string; // ISO timestamp
+  from: MeterOffsetValues;
+  to: MeterOffsetValues;
 }
 
 export interface TariffRate {

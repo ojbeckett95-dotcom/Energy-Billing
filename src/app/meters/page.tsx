@@ -5,7 +5,7 @@ import { Plus, Pencil, Trash2, Server, Search, Wifi, RefreshCw, ChevronDown } fr
 import AppShell from "@/components/AppShell";
 import { toast } from "sonner";
 import type { Meter, Customer, ModbusRegisterType, ModbusDataType } from "@/lib/types";
-import { TARIFF_NUMBERS, offsetKey, getOffset, hasOffsets, formatOffset } from "@/lib/meter-offsets";
+import { TARIFF_NUMBERS, offsetKey, registerKey, getOffset, hasOffsets, formatOffset, describeOffsets, LARGE_OFFSET_KWH } from "@/lib/meter-offsets";
 
 type OffsetInputs = Record<ReturnType<typeof offsetKey>, string>;
 
@@ -24,6 +24,8 @@ const EMPTY_FORM = {
   meterUnitId: 1,
   meterT1Register: undefined as number | undefined,
   meterT2Register: undefined as number | undefined,
+  meterT3Register: undefined as number | undefined,
+  meterT4Register: undefined as number | undefined,
   registerType: "holding" as ModbusRegisterType,
   dataType: "float32" as ModbusDataType,
   ...EMPTY_OFFSETS,
@@ -54,6 +56,7 @@ export default function MetersPage() {
   useEffect(() => { load(); }, []);
 
   const customerMap = Object.fromEntries(customers.map(c => [c.id, c]));
+  const editHistory = (editId && meters.find(m => m.id === editId)?.offsetHistory) || [];
 
   function openNew() {
     setEditId(null);
@@ -74,6 +77,8 @@ export default function MetersPage() {
       meterUnitId: m.meterUnitId,
       meterT1Register: m.meterT1Register,
       meterT2Register: m.meterT2Register,
+      meterT3Register: m.meterT3Register,
+      meterT4Register: m.meterT4Register,
       registerType: m.registerType ?? "holding",
       dataType: m.dataType ?? "float32",
       tariff1OffsetKwh: getOffset(m, 1) ? String(getOffset(m, 1)) : "",
@@ -83,7 +88,7 @@ export default function MetersPage() {
       notes: m.notes ?? "",
     });
     setShowOffsets(hasOffsets(m));
-    setShowAdvanced(!!(m.meterT1Register || m.meterT2Register || (m.registerType && m.registerType !== "holding") || (m.dataType && m.dataType !== "float32")));
+    setShowAdvanced(!!(TARIFF_NUMBERS.some(n => m[registerKey(n)] !== undefined) || (m.registerType && m.registerType !== "holding") || (m.dataType && m.dataType !== "float32")));
     setShowForm(true);
   }
 
@@ -93,6 +98,9 @@ export default function MetersPage() {
       return;
     }
     const offsets = Object.fromEntries(TARIFF_NUMBERS.map(n => [offsetKey(n), parseFloat(form[offsetKey(n)]) || 0]));
+    const large = TARIFF_NUMBERS.filter(n => Math.abs(offsets[offsetKey(n)]) >= LARGE_OFFSET_KWH);
+    if (large.length && !confirm(`${large.map(n => `T${n} offset ${formatOffset(offsets[offsetKey(n)])} kWh`).join(", ")} is unusually large. Save anyway?`)) return;
+    const registers = Object.fromEntries(TARIFF_NUMBERS.map(n => [registerKey(n), form[registerKey(n)] ?? null]));
     setLoading(true);
     try {
       const body = {
@@ -102,28 +110,23 @@ export default function MetersPage() {
         meterIp: form.meterIp,
         meterPort: form.meterPort,
         meterUnitId: form.meterUnitId,
-        ...(form.meterT1Register !== undefined && { meterT1Register: form.meterT1Register }),
-        ...(form.meterT2Register !== undefined && { meterT2Register: form.meterT2Register }),
+        ...registers,
         registerType: form.registerType,
         dataType: form.dataType,
         ...offsets,
         notes: form.notes,
       };
-      if (editId) {
-        await fetch(`/api/meters/${editId}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        toast.success("Meter updated");
-      } else {
-        await fetch("/api/meters", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        toast.success("Meter registered");
+      const r = await fetch(editId ? `/api/meters/${editId}` : "/api/meters", {
+        method: editId ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        toast.error(err.error ?? "Failed to save meter");
+        return;
       }
+      toast.success(editId ? "Meter updated" : "Meter registered");
       setShowForm(false);
       load();
     } finally {
@@ -414,30 +417,22 @@ export default function MetersPage() {
                       </div>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                          T1 Register <span className="text-slate-400">(default 342)</span>
-                        </label>
-                        <input
-                          type="number"
-                          value={form.meterT1Register ?? ""}
-                          onChange={(e) => setForm({ ...form, meterT1Register: e.target.value ? parseInt(e.target.value) : undefined })}
-                          placeholder="342"
-                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                          T2 Register <span className="text-slate-400">(default 344)</span>
-                        </label>
-                        <input
-                          type="number"
-                          value={form.meterT2Register ?? ""}
-                          onChange={(e) => setForm({ ...form, meterT2Register: e.target.value ? parseInt(e.target.value) : undefined })}
-                          placeholder="344"
-                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                      </div>
+                      {TARIFF_NUMBERS.map(n => (
+                        <div key={n}>
+                          <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                            T{n} Register <span className="text-slate-400">{n === 1 ? "(default 342)" : n === 2 ? "(default 344)" : "(blank = not read)"}</span>
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={65535}
+                            value={form[registerKey(n)] ?? ""}
+                            onChange={(e) => setForm({ ...form, [registerKey(n)]: e.target.value ? parseInt(e.target.value) : undefined })}
+                            placeholder={n === 1 ? "342" : n === 2 ? "344" : ""}
+                            className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -473,6 +468,19 @@ export default function MetersPage() {
                         </div>
                       ))}
                     </div>
+                    {editHistory.length > 0 && (
+                      <div>
+                        <p className="text-xs font-medium text-slate-600 mb-1.5">Change history</p>
+                        <ul className="max-h-32 overflow-y-auto space-y-1 text-xs text-slate-500">
+                          {[...editHistory].reverse().map((h, i) => (
+                            <li key={i} className="flex justify-between gap-3">
+                              <span className="whitespace-nowrap">{new Date(h.changedAt).toLocaleString()}</span>
+                              <span className="text-right">{describeOffsets(h.from)} → {describeOffsets(h.to)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 )}
 
