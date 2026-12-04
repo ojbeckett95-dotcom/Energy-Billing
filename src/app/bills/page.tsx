@@ -328,7 +328,7 @@ export default function BillsPage() {
             <p className="text-slate-500 text-sm">{bills.length === 0 ? "No bills yet." : "No bills match the current filters."}</p>
           </div>
         ) : (
-          <div className="bg-white rounded-xl border border-slate-100 overflow-hidden">
+          <div className="bg-white rounded-xl border border-slate-100 overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 border-b border-slate-100">
                 <tr>

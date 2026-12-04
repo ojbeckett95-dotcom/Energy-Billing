@@ -326,7 +326,7 @@ export default function ReadingsPage() {
   return (
     <AppShell>
       <div className="p-8">
-        <div className="flex items-center justify-between mb-8">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Meter Readings</h1>
             <p className="text-slate-500 text-sm mt-1">{displayedReadings.length}{displayedReadings.length !== readings.length ? ` of ${readings.length}` : ""} reading{readings.length !== 1 ? "s" : ""}</p>
@@ -465,8 +465,8 @@ export default function ReadingsPage() {
             <p className="text-slate-500 text-sm">{readings.length === 0 ? "No readings yet." : "No readings match the current filters."}</p>
           </div>
         ) : (
-          <div className="bg-white rounded-xl border border-slate-100 overflow-hidden">
-            <table className="w-full text-sm">
+          <div className="bg-white rounded-xl border border-slate-100 overflow-x-auto">
+            <table className="w-full text-sm whitespace-nowrap">
               <thead className="bg-slate-50 border-b border-slate-100">
                 <tr>
                   <th className="px-4 py-3.5 w-10">
