@@ -32,8 +32,8 @@ export const POST = withAuth(async (req: NextRequest) => {
     body.t2Register ?? meter?.meterT2Register,
     body.registerType ?? meter?.registerType,
     body.dataType ?? meter?.dataType,
-    meter?.meterT3Register,
-    meter?.meterT4Register,
+    body.t3Register ?? meter?.meterT3Register,
+    body.t4Register ?? meter?.meterT4Register,
   );
   if (meter && result.success && result.tariff1Kwh !== undefined && result.tariff2Kwh !== undefined && hasOffsets(meter)) {
     const adjusted = applyMeterOffsets({

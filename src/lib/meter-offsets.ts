@@ -67,9 +67,29 @@ export function normalizeMeterInput(body: Record<string, unknown>): string | nul
       return `T${n} register must be a whole number from 0 to ${MAX_REGISTER}`;
     }
   }
+  for (const [key, max, label] of CLOCK_FIELDS) {
+    const v = body[key];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > max) {
+      return `${label} must be a whole number from 0 to ${max}`;
+    }
+  }
   delete body.offsetHistory;
   return null;
 }
+
+const CLOCK_FIELDS: [string, number, string][] = [
+  ["hourRegister", MAX_REGISTER, "Hour register"],
+  ["minuteRegister", MAX_REGISTER, "Minute register"],
+  ["nightRateStartHourRegister", MAX_REGISTER, "Night rate start hour register"],
+  ["nightRateStartMinuteRegister", MAX_REGISTER, "Night rate start minute register"],
+  ["nightRateEndHourRegister", MAX_REGISTER, "Night rate end hour register"],
+  ["nightRateEndMinuteRegister", MAX_REGISTER, "Night rate end minute register"],
+  ["nightRateStartHour", 23, "Night rate start hour"],
+  ["nightRateStartMinute", 59, "Night rate start minute"],
+  ["nightRateEndHour", 23, "Night rate end hour"],
+  ["nightRateEndMinute", 59, "Night rate end minute"],
+];
 
 function nonZeroOffsets(source: TariffOffsets | undefined): TariffOffsets {
   return Object.fromEntries(

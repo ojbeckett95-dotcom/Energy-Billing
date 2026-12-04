@@ -141,11 +141,12 @@ export async function generateBillPDF(
     branding.companyRegistration ? `Reg: ${branding.companyRegistration}` : "",
   ].filter(Boolean);
 
+  const addressLines = customer.address.split("\n").filter(Boolean);
   const customerLines = [
     customer.name,
-    customer.address,
-    customer.email,
     `Account: ${customer.accountNumber}`,
+    customer.email,
+    ...addressLines,
   ];
 
   const maxLines = Math.max(companyLines.length, customerLines.length);
@@ -241,33 +242,92 @@ export async function generateBillPDF(
   const chargeHeaders = ["Description", "Units", "Rate", "Amount"];
   const chargeColW = [220, 80, 110, 100];
 
-  drawRect(page, margin, y - 4, W - margin * 2, 18, primaryColor);
-  cx = margin + 6;
-  for (let i = 0; i < chargeHeaders.length; i++) {
-    drawText(page, chargeHeaders[i], cx, y + 2, boldFont, 8, [1, 1, 1]);
-    cx += chargeColW[i];
-  }
-  y -= 22;
+  // Determine if we show segmented charges
+  const hasMultiSegments = (bill.segments?.length ?? 0) > 1;
 
-  const billingDays = Math.ceil(
-    (new Date(bill.billingPeriodEnd).getTime() - new Date(bill.billingPeriodStart).getTime()) /
-      (1000 * 60 * 60 * 24)
-  );
+  if (hasMultiSegments) {
+    // Show per-segment breakdown
+    for (let si = 0; si < (bill.segments?.length ?? 0); si++) {
+      const seg = bill.segments![si];
 
-  const chargeRows = [
-    ...enabledTariffs.map(t => [`${t.label} Energy`, `${t.usage.toFixed(2)} kWh`, `£${t.rate.toFixed(6)}/kWh`, formatCurrency(t.cost)]),
-    [`Standing Charge`, `${billingDays} days`, `${(tariff.standingChargePerDay * 100).toFixed(3)}p/day`, formatCurrency(bill.standingCharge)],
-  ];
+      // Segment header line
+      drawText(page, `${seg.tariffName} (${formatDate(seg.periodStart)} – ${formatDate(seg.periodEnd)})`, margin, y, boldFont, 8, secondaryColor);
+      y -= 14;
 
-  for (let r = 0; r < chargeRows.length; r++) {
-    const rowColor: [number, number, number] = r % 2 === 0 ? [1, 1, 1] : [0.97, 0.98, 1.0];
-    drawRect(page, margin, y - 4, W - margin * 2, 18, rowColor);
-    cx = margin + 6;
-    for (let c = 0; c < chargeRows[r].length; c++) {
-      drawText(page, chargeRows[r][c], cx, y + 2, regularFont, 8.5);
-      cx += chargeColW[c];
+      // Table header
+      drawRect(page, margin, y - 4, W - margin * 2, 16, si % 2 === 0 ? primaryColor : [0.3, 0.35, 0.5]);
+      cx = margin + 6;
+      for (let i = 0; i < chargeHeaders.length; i++) {
+        drawText(page, chargeHeaders[i], cx, y + 1, boldFont, 7, [1, 1, 1]);
+        cx += chargeColW[i];
+      }
+      y -= 20;
+
+      // Build tariff rows for this segment
+      const segTariffs = [
+        { label: seg.tariff1Label, usage: seg.tariff1Usage, rate: seg.tariff1RatePerKwh, cost: seg.tariff1Cost },
+        ...(seg.tariff2RatePerKwh !== undefined ? [{ label: seg.tariff2Label, usage: seg.tariff2Usage, rate: seg.tariff2RatePerKwh, cost: seg.tariff2Cost }] : []),
+        ...(seg.tariff3RatePerKwh !== undefined ? [{ label: seg.tariff3Label ?? "T3", usage: seg.tariff3Usage ?? 0, rate: seg.tariff3RatePerKwh, cost: seg.tariff3Cost ?? 0 }] : []),
+        ...(seg.tariff4RatePerKwh !== undefined ? [{ label: seg.tariff4Label ?? "T4", usage: seg.tariff4Usage ?? 0, rate: seg.tariff4RatePerKwh, cost: seg.tariff4Cost ?? 0 }] : []),
+      ];
+
+      for (let r = 0; r < segTariffs.length; r++) {
+        const rowColor: [number, number, number] = r % 2 === 0 ? [1, 1, 1] : [0.97, 0.98, 1.0];
+        drawRect(page, margin, y - 4, W - margin * 2, 16, rowColor);
+        cx = margin + 6;
+        drawText(page, `${segTariffs[r].label} Energy`, cx, y + 1, regularFont, 7.5);
+        cx += chargeColW[0];
+        drawText(page, `${segTariffs[r].usage.toFixed(2)} kWh`, cx, y + 1, regularFont, 7.5);
+        cx += chargeColW[1];
+        drawText(page, `£${segTariffs[r].rate.toFixed(6)}/kWh`, cx, y + 1, regularFont, 7.5);
+        cx += chargeColW[2];
+        drawText(page, formatCurrency(segTariffs[r].cost), cx, y + 1, regularFont, 7.5);
+        y -= 16;
+      }
+
+      // Standing charge row for segment
+      const scRowColor = [0.97, 0.98, 1.0] as [number, number, number];
+      drawRect(page, margin, y - 4, W - margin * 2, 16, scRowColor);
+      cx = margin + 6;
+      drawText(page, `Standing Charge`, cx, y + 1, regularFont, 7.5);
+      cx += chargeColW[0];
+      drawText(page, `${seg.days} days`, cx, y + 1, regularFont, 7.5);
+      cx += chargeColW[1];
+      drawText(page, `${(seg.standingChargePerDay * 100).toFixed(3)}p/day`, cx, y + 1, regularFont, 7.5);
+      cx += chargeColW[2];
+      drawText(page, formatCurrency(seg.standingCharge), cx, y + 1, regularFont, 7.5);
+      y -= 18;
     }
-    y -= 18;
+  } else {
+    // Single segment — legacy table
+    drawRect(page, margin, y - 4, W - margin * 2, 18, primaryColor);
+    cx = margin + 6;
+    for (let i = 0; i < chargeHeaders.length; i++) {
+      drawText(page, chargeHeaders[i], cx, y + 2, boldFont, 8, [1, 1, 1]);
+      cx += chargeColW[i];
+    }
+    y -= 22;
+
+    const billingDays = Math.ceil(
+      (new Date(bill.billingPeriodEnd).getTime() - new Date(bill.billingPeriodStart).getTime()) /
+        (1000 * 60 * 60 * 24)
+    );
+
+    const chargeRows = [
+      ...enabledTariffs.map(t => [`${t.label} Energy`, `${t.usage.toFixed(2)} kWh`, `£${t.rate.toFixed(6)}/kWh`, formatCurrency(t.cost)]),
+      [`Standing Charge`, `${billingDays} days`, `${(tariff.standingChargePerDay * 100).toFixed(3)}p/day`, formatCurrency(bill.standingCharge)],
+    ];
+
+    for (let r = 0; r < chargeRows.length; r++) {
+      const rowColor: [number, number, number] = r % 2 === 0 ? [1, 1, 1] : [0.97, 0.98, 1.0];
+      drawRect(page, margin, y - 4, W - margin * 2, 18, rowColor);
+      cx = margin + 6;
+      for (let c = 0; c < chargeRows[r].length; c++) {
+        drawText(page, chargeRows[r][c], cx, y + 2, regularFont, 8.5);
+        cx += chargeColW[c];
+      }
+      y -= 18;
+    }
   }
 
   y -= 12;

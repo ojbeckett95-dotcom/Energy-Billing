@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, Pencil, Trash2, Server, Search, Wifi, RefreshCw, ChevronDown } from "lucide-react";
+import { Plus, Pencil, Trash2, Server, Search, Wifi, RefreshCw, ChevronDown, Clock, Moon } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import { toast } from "sonner";
 import type { Meter, Customer, ModbusRegisterType, ModbusDataType } from "@/lib/types";
@@ -29,6 +29,16 @@ const EMPTY_FORM = {
   registerType: "holding" as ModbusRegisterType,
   dataType: "float32" as ModbusDataType,
   ...EMPTY_OFFSETS,
+  hourRegister: undefined as number | undefined,
+  minuteRegister: undefined as number | undefined,
+  nightRateStartHour: undefined as number | undefined,
+  nightRateStartMinute: undefined as number | undefined,
+  nightRateEndHour: undefined as number | undefined,
+  nightRateEndMinute: undefined as number | undefined,
+  nightRateStartHourRegister: undefined as number | undefined,
+  nightRateStartMinuteRegister: undefined as number | undefined,
+  nightRateEndHourRegister: undefined as number | undefined,
+  nightRateEndMinuteRegister: undefined as number | undefined,
   notes: "",
 };
 
@@ -43,6 +53,8 @@ export default function MetersPage() {
   const [showOffsets, setShowOffsets] = useState(false);
   const [loading, setLoading] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [sendingTimeId, setSendingTimeId] = useState<string | null>(null);
+  const [sendingNightRateId, setSendingNightRateId] = useState<string | null>(null);
 
   async function load() {
     const [m, c] = await Promise.all([
@@ -85,10 +97,20 @@ export default function MetersPage() {
       tariff2OffsetKwh: getOffset(m, 2) ? String(getOffset(m, 2)) : "",
       tariff3OffsetKwh: getOffset(m, 3) ? String(getOffset(m, 3)) : "",
       tariff4OffsetKwh: getOffset(m, 4) ? String(getOffset(m, 4)) : "",
+      hourRegister: m.hourRegister,
+      minuteRegister: m.minuteRegister,
+      nightRateStartHour: m.nightRateStartHour,
+      nightRateStartMinute: m.nightRateStartMinute,
+      nightRateEndHour: m.nightRateEndHour,
+      nightRateEndMinute: m.nightRateEndMinute,
+      nightRateStartHourRegister: m.nightRateStartHourRegister,
+      nightRateStartMinuteRegister: m.nightRateStartMinuteRegister,
+      nightRateEndHourRegister: m.nightRateEndHourRegister,
+      nightRateEndMinuteRegister: m.nightRateEndMinuteRegister,
       notes: m.notes ?? "",
     });
     setShowOffsets(hasOffsets(m));
-    setShowAdvanced(!!(TARIFF_NUMBERS.some(n => m[registerKey(n)] !== undefined) || (m.registerType && m.registerType !== "holding") || (m.dataType && m.dataType !== "float32")));
+    setShowAdvanced(!!(TARIFF_NUMBERS.some(n => m[registerKey(n)] !== undefined) || (m.registerType && m.registerType !== "holding") || (m.dataType && m.dataType !== "float32") || m.hourRegister !== undefined || m.minuteRegister !== undefined || m.nightRateStartHour !== undefined || m.nightRateStartHourRegister !== undefined));
     setShowForm(true);
   }
 
@@ -111,6 +133,16 @@ export default function MetersPage() {
         meterPort: form.meterPort,
         meterUnitId: form.meterUnitId,
         ...registers,
+        ...(form.hourRegister !== undefined && { hourRegister: form.hourRegister }),
+        ...(form.minuteRegister !== undefined && { minuteRegister: form.minuteRegister }),
+        ...(form.nightRateStartHour !== undefined && { nightRateStartHour: form.nightRateStartHour }),
+        ...(form.nightRateStartMinute !== undefined && { nightRateStartMinute: form.nightRateStartMinute }),
+        ...(form.nightRateEndHour !== undefined && { nightRateEndHour: form.nightRateEndHour }),
+        ...(form.nightRateEndMinute !== undefined && { nightRateEndMinute: form.nightRateEndMinute }),
+        ...(form.nightRateStartHourRegister !== undefined && { nightRateStartHourRegister: form.nightRateStartHourRegister }),
+        ...(form.nightRateStartMinuteRegister !== undefined && { nightRateStartMinuteRegister: form.nightRateStartMinuteRegister }),
+        ...(form.nightRateEndHourRegister !== undefined && { nightRateEndHourRegister: form.nightRateEndHourRegister }),
+        ...(form.nightRateEndMinuteRegister !== undefined && { nightRateEndMinuteRegister: form.nightRateEndMinuteRegister }),
         registerType: form.registerType,
         dataType: form.dataType,
         ...offsets,
@@ -167,6 +199,69 @@ export default function MetersPage() {
       }
     } finally {
       setTestingId(null);
+    }
+  }
+
+  async function sendTime(m: Meter) {
+    if (!m.meterIp) { toast.error("No IP address configured"); return; }
+    if (!m.hourRegister && !m.minuteRegister) { toast.error("No time registers configured for this meter"); return; }
+    setSendingTimeId(m.id);
+    try {
+      const r = await fetch("/api/modbus/write-time", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ip: m.meterIp,
+          port: m.meterPort,
+          unitId: m.meterUnitId,
+          hourRegister: m.hourRegister,
+          minuteRegister: m.minuteRegister,
+        }),
+      });
+      const result = await r.json();
+      if (result.success) {
+        const now = new Date();
+        const h = String(now.getHours()).padStart(2, "0");
+        const min = String(now.getMinutes()).padStart(2, "0");
+        toast.success(`Time sent: ${h}:${min}`);
+      } else {
+        toast.error(`Failed: ${result.error}`);
+      }
+    } finally {
+      setSendingTimeId(null);
+    }
+  }
+
+  async function sendNightRate(m: Meter) {
+    if (!m.meterIp) { toast.error("No IP address configured"); return; }
+    if (!m.nightRateStartHourRegister && !m.nightRateStartMinuteRegister && !m.nightRateEndHourRegister && !m.nightRateEndMinuteRegister) { toast.error("No night rate registers configured for this meter"); return; }
+    setSendingNightRateId(m.id);
+    try {
+      const r = await fetch("/api/modbus/write-nightrate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ip: m.meterIp,
+          port: m.meterPort,
+          unitId: m.meterUnitId,
+          startHour: m.nightRateStartHour,
+          startMinute: m.nightRateStartMinute,
+          endHour: m.nightRateEndHour,
+          endMinute: m.nightRateEndMinute,
+          startHourRegister: m.nightRateStartHourRegister,
+          startMinuteRegister: m.nightRateStartMinuteRegister,
+          endHourRegister: m.nightRateEndHourRegister,
+          endMinuteRegister: m.nightRateEndMinuteRegister,
+        }),
+      });
+      const result = await r.json();
+      if (result.success) {
+        toast.success("Night rate config sent");
+      } else {
+        toast.error(`Failed: ${result.error}`);
+      }
+    } finally {
+      setSendingNightRateId(null);
     }
   }
 
@@ -256,6 +351,26 @@ export default function MetersPage() {
                       </td>
                       <td className="px-5 py-4">
                         <div className="flex items-center justify-end gap-1">
+                          <button
+                            onClick={() => sendNightRate(m)}
+                            disabled={sendingNightRateId === m.id || !m.meterIp || (!m.nightRateStartHourRegister && !m.nightRateEndHourRegister)}
+                            title="Send night rate config to meter"
+                            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-indigo-600 transition-colors disabled:opacity-40"
+                          >
+                            {sendingNightRateId === m.id
+                              ? <RefreshCw className="w-4 h-4 animate-spin" />
+                              : <Moon className="w-4 h-4" />}
+                          </button>
+                          <button
+                            onClick={() => sendTime(m)}
+                            disabled={sendingTimeId === m.id || !m.meterIp || (!m.hourRegister && !m.minuteRegister)}
+                            title="Send current time to meter"
+                            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-amber-600 transition-colors disabled:opacity-40"
+                          >
+                            {sendingTimeId === m.id
+                              ? <RefreshCw className="w-4 h-4 animate-spin" />
+                              : <Clock className="w-4 h-4" />}
+                          </button>
                           <button
                             onClick={() => testModbus(m)}
                             disabled={testingId === m.id || !m.meterIp}
@@ -433,6 +548,103 @@ export default function MetersPage() {
                           />
                         </div>
                       ))}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                          T3 Register <span className="text-slate-400">(optional)</span>
+                        </label>
+                        <input
+                          type="number"
+                          value={form.meterT3Register ?? ""}
+                          onChange={(e) => setForm({ ...form, meterT3Register: e.target.value ? parseInt(e.target.value) : undefined })}
+                          placeholder="e.g. 346"
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                          T4 Register <span className="text-slate-400">(optional)</span>
+                        </label>
+                        <input
+                          type="number"
+                          value={form.meterT4Register ?? ""}
+                          onChange={(e) => setForm({ ...form, meterT4Register: e.target.value ? parseInt(e.target.value) : undefined })}
+                          placeholder="e.g. 348"
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Time sync registers */}
+                    <div className="border-t border-slate-100 pt-3 mt-3">
+                      <p className="text-xs font-medium text-slate-500 mb-2">Time Sync (writes current hour/minute via Modbus)</p>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                            Hour Register
+                          </label>
+                          <input
+                            type="number"
+                            value={form.hourRegister ?? ""}
+                            onChange={(e) => setForm({ ...form, hourRegister: e.target.value ? parseInt(e.target.value) : undefined })}
+                            placeholder="e.g. 400"
+                            className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                            Minute Register
+                          </label>
+                          <input
+                            type="number"
+                            value={form.minuteRegister ?? ""}
+                            onChange={(e) => setForm({ ...form, minuteRegister: e.target.value ? parseInt(e.target.value) : undefined })}
+                            placeholder="e.g. 401"
+                            className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Night rate registers */}
+                    <div className="border-t border-slate-100 pt-3 mt-3">
+                      <p className="text-xs font-medium text-slate-500 mb-2">Night Rate (writes start/end time values via Modbus)</p>
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1">Start Hour</label>
+                          <input type="number" min={0} max={23} value={form.nightRateStartHour ?? ""} onChange={(e) => setForm({ ...form, nightRateStartHour: e.target.value ? parseInt(e.target.value) : undefined })} placeholder="e.g. 22" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1">Start Minute</label>
+                          <input type="number" min={0} max={59} value={form.nightRateStartMinute ?? ""} onChange={(e) => setForm({ ...form, nightRateStartMinute: e.target.value ? parseInt(e.target.value) : undefined })} placeholder="e.g. 0" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1">Start Hour Register</label>
+                          <input type="number" value={form.nightRateStartHourRegister ?? ""} onChange={(e) => setForm({ ...form, nightRateStartHourRegister: e.target.value ? parseInt(e.target.value) : undefined })} placeholder="e.g. 500" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1">Start Minute Register</label>
+                          <input type="number" value={form.nightRateStartMinuteRegister ?? ""} onChange={(e) => setForm({ ...form, nightRateStartMinuteRegister: e.target.value ? parseInt(e.target.value) : undefined })} placeholder="e.g. 501" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1">End Hour</label>
+                          <input type="number" min={0} max={23} value={form.nightRateEndHour ?? ""} onChange={(e) => setForm({ ...form, nightRateEndHour: e.target.value ? parseInt(e.target.value) : undefined })} placeholder="e.g. 7" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1">End Minute</label>
+                          <input type="number" min={0} max={59} value={form.nightRateEndMinute ?? ""} onChange={(e) => setForm({ ...form, nightRateEndMinute: e.target.value ? parseInt(e.target.value) : undefined })} placeholder="e.g. 0" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1">End Hour Register</label>
+                          <input type="number" value={form.nightRateEndHourRegister ?? ""} onChange={(e) => setForm({ ...form, nightRateEndHourRegister: e.target.value ? parseInt(e.target.value) : undefined })} placeholder="e.g. 502" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1">End Minute Register</label>
+                          <input type="number" value={form.nightRateEndMinuteRegister ?? ""} onChange={(e) => setForm({ ...form, nightRateEndMinuteRegister: e.target.value ? parseInt(e.target.value) : undefined })} placeholder="e.g. 503" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                        </div>
+                      </div>
                     </div>
                   </div>
                 )}

@@ -61,8 +61,8 @@ describe("readMeterTCP", () => {
     expect(readInputRegisters).not.toHaveBeenCalled();
   });
 
-  it("reads the supplied registers and rounds values to 2 decimals", async () => {
-    queueReads([words(123.456, "float32"), words(78.9, "float32")]);
+  it("reads the supplied registers, converts Wh to kWh and rounds to 2 decimals", async () => {
+    queueReads([words(123456, "float32"), words(78900, "float32")]);
     const result = await readMeterTCP("1.2.3.4", 502, 1, 5000, 100, 200);
     expect(readHoldingRegisters.mock.calls.map(c => c[0])).toEqual([100, 200]);
     expect(result).toEqual({ success: true, tariff1Kwh: 123.46, tariff2Kwh: 78.9 });
@@ -70,23 +70,23 @@ describe("readMeterTCP", () => {
 
   it("reads tariff 3 and 4 only when their registers are given", async () => {
     queueReads([
-      words(1.111, "float32"),
-      words(2.222, "float32"),
-      words(3.333, "float32"),
-      words(4.444, "float32"),
+      words(1111, "float32"),
+      words(2222, "float32"),
+      words(3333, "float32"),
+      words(4444, "float32"),
     ]);
     const result = await readMeterTCP("1.2.3.4", 502, 1, 5000, 100, 200, "holding", "float32", 300, 400);
     expect(readHoldingRegisters.mock.calls.map(c => c[0])).toEqual([100, 200, 300, 400]);
     expect(result).toEqual({ success: true, tariff1Kwh: 1.11, tariff2Kwh: 2.22, tariff3Kwh: 3.33, tariff4Kwh: 4.44 });
 
-    queueReads([words(1, "float32"), words(2, "float32"), words(3, "float32")]);
+    queueReads([words(1000, "float32"), words(2000, "float32"), words(3000, "float32")]);
     const t3Only = await readMeterTCP("1.2.3.4", 502, 1, 5000, 100, 200, "holding", "float32", 300);
     expect(t3Only).toEqual({ success: true, tariff1Kwh: 1, tariff2Kwh: 2, tariff3Kwh: 3 });
     expect("tariff4Kwh" in t3Only).toBe(false);
   });
 
   it("uses input registers when the register type is input", async () => {
-    queueReads([words(5, "float32"), words(6, "float32")], readInputRegisters);
+    queueReads([words(5000, "float32"), words(6000, "float32")], readInputRegisters);
     const result = await readMeterTCP("1.2.3.4", 502, 1, 5000, 10, 20, "input");
     expect(readInputRegisters.mock.calls.map(c => c[0])).toEqual([10, 20]);
     expect(readHoldingRegisters).not.toHaveBeenCalled();
@@ -94,12 +94,12 @@ describe("readMeterTCP", () => {
   });
 
   it.each([
-    ["float32", 1, 12.34, 56.78, 12.34, 56.78],
-    ["float64", 2, 12.34, 56.78, 12.34, 56.78],
-    ["int16", 1, -1234, 4321, -1234, 4321],
-    ["uint16", 1, 1234, 65535, 1234, 65535],
-    ["int32", 2, -123456, 123456, -123456, 123456],
-    ["uint32", 2, 4000000000, 12, 4000000000, 12],
+    ["float32", 1, 12340, 56780, 12.34, 56.78],
+    ["float64", 2, 12340, 56780, 12.34, 56.78],
+    ["int16", 1, -1234, 4321, -1.23, 4.32],
+    ["uint16", 1, 1234, 65535, 1.23, 65.54],
+    ["int32", 2, -123456, 123456, -123.46, 123.46],
+    ["uint32", 2, 4000000000, 12, 4000000, 0.01],
   ] as const)("decodes %s registers", async (dataType, _i, v1, v2, e1, e2) => {
     queueReads([words(v1, dataType), words(v2, dataType)]);
     const result = await readMeterTCP("1.2.3.4", 502, 1, 5000, 10, 20, "holding", dataType);
