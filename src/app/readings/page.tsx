@@ -129,7 +129,7 @@ export default function ReadingsPage() {
           meterId: form.meterId || undefined,
           readingDate: form.readingDate,
           tariff1Kwh: parseFloat(form.tariff1Kwh),
-          tariff2Kwh: form.tariff2Kwh !== "" ? parseFloat(form.tariff2Kwh) : 0,
+          ...(form.tariff2Kwh !== "" && { tariff2Kwh: parseFloat(form.tariff2Kwh) }),
           ...(form.tariff3Kwh !== "" && { tariff3Kwh: parseFloat(form.tariff3Kwh) }),
           ...(form.tariff4Kwh !== "" && { tariff4Kwh: parseFloat(form.tariff4Kwh) }),
           readMethod: form.readMethod,

@@ -57,7 +57,9 @@ export async function POST(req: NextRequest) {
   // Auto-fill customerId from meter if not provided
   const customerId = body.customerId || meter?.customerId;
 
-  const reading: MeterReading = { ...applyMeterOffsets(body, applyMeterOffset ? meter : undefined), customerId, id: generateId() };
+  // Offsets only apply to tariffs actually entered; a blank tariff 2 is stored as 0
+  const adjusted = applyMeterOffsets(body, applyMeterOffset ? meter : undefined);
+  const reading: MeterReading = { ...adjusted, tariff2Kwh: adjusted.tariff2Kwh ?? 0, customerId, id: generateId() };
   data.meterReadings.push(reading);
   writeData(data);
   return NextResponse.json(reading, { status: 201 });
