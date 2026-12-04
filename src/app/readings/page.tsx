@@ -122,7 +122,7 @@ export default function ReadingsPage() {
     }
     setLoading(true);
     try {
-      await fetch("/api/readings", {
+      const res = await fetch("/api/readings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -138,6 +138,11 @@ export default function ReadingsPage() {
           notes: form.notes,
         }),
       });
+      if (!res.ok) {
+        const { error } = await res.json().catch(() => ({ error: undefined }));
+        toast.error(error || "Failed to save reading");
+        return;
+      }
       toast.success("Reading saved");
       setShowForm(false);
       setForm({ customerId: "", meterId: "", readingDate: nowForInput(), tariff1Kwh: "", tariff2Kwh: "", tariff3Kwh: "", tariff4Kwh: "", readMethod: "manual", applyMeterOffset: true, notes: "" });
