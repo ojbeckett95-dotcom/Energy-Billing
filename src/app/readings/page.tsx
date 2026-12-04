@@ -104,7 +104,7 @@ export default function ReadingsPage() {
       });
       const result = await r.json();
       if (result.success) {
-        setForm(f => ({ ...f, readingDate: nowForInput(), tariff1Kwh: String(result.tariff1Kwh), tariff2Kwh: String(result.tariff2Kwh), tariff3Kwh: result.tariff3Kwh !== undefined ? String(result.tariff3Kwh) : f.tariff3Kwh, tariff4Kwh: result.tariff4Kwh !== undefined ? String(result.tariff4Kwh) : f.tariff4Kwh, readMethod: "modbus" }));
+        setForm(f => ({ ...f, readingDate: nowForInput(), tariff1Kwh: String(result.tariff1Kwh), tariff2Kwh: String(result.tariff2Kwh), tariff3Kwh: result.tariff3Kwh !== undefined ? String(result.tariff3Kwh) : "", tariff4Kwh: result.tariff4Kwh !== undefined ? String(result.tariff4Kwh) : "", readMethod: "modbus" }));
         toast.success("Meter read successfully");
       } else {
         toast.error(`Modbus error: ${result.error}`);
