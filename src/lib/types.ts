@@ -35,6 +35,11 @@ export interface Meter {
   meterT4Register?: number;
   registerType?: ModbusRegisterType; // default "holding"
   dataType?: ModbusDataType;         // default "float32"
+  // Per-tariff kWh correction added to every new reading (negative subtracts); 0/undefined = none
+  tariff1OffsetKwh?: number;
+  tariff2OffsetKwh?: number;
+  tariff3OffsetKwh?: number;
+  tariff4OffsetKwh?: number;
   notes?: string;
 }
 
@@ -69,6 +74,11 @@ export interface MeterReading {
   tariff3Kwh?: number;
   tariff4Kwh?: number;
   readMethod: "modbus" | "manual";
+  // Meter offset already included in tariffNKwh (raw meter value = tariffNKwh - offset)
+  tariff1OffsetKwh?: number;
+  tariff2OffsetKwh?: number;
+  tariff3OffsetKwh?: number;
+  tariff4OffsetKwh?: number;
   billedInBillId?: string;    // set when this reading is used as a closing reading in a bill
   archived?: boolean;         // hidden from default view; auto-archived after 3 months if billed
   notes?: string;

@@ -6,6 +6,15 @@ import AppShell from "@/components/AppShell";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import type { MeterReading, Customer, Meter } from "@/lib/types";
+import { TARIFF_NUMBERS, getOffset, hasOffsets, formatOffset } from "@/lib/meter-offsets";
+
+function readingOffsetsSummary(r: MeterReading): string {
+  return TARIFF_NUMBERS.filter(n => getOffset(r, n) !== 0).map(n => {
+    const offset = getOffset(r, n);
+    const value = r[`tariff${n}Kwh`] ?? 0;
+    return `T${n}: raw ${(value - offset).toFixed(2)} ${formatOffset(offset)} = ${value.toFixed(2)} kWh`;
+  }).join("\n");
+}
 
 const nowForInput = () => format(new Date(), "yyyy-MM-dd'T'HH:mm");
 
@@ -39,6 +48,7 @@ export default function ReadingsPage() {
     tariff3Kwh: "",
     tariff4Kwh: "",
     readMethod: "manual" as "manual" | "modbus",
+    applyMeterOffset: true,
     notes: "",
   });
 
@@ -80,6 +90,7 @@ export default function ReadingsPage() {
     : [];
 
   const selectedMeter = filterMeter ? meters.find(m => m.id === filterMeter) : null;
+  const formMeter = form.meterId ? meters.find(m => m.id === form.meterId) : undefined;
 
   async function pullFromMeter() {
     const meter = meters.find(m => m.id === form.meterId);
@@ -89,7 +100,7 @@ export default function ReadingsPage() {
       const r = await fetch("/api/modbus/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ip: meter.meterIp, port: meter.meterPort, unitId: meter.meterUnitId, t1Register: meter.meterT1Register, t2Register: meter.meterT2Register }),
+        body: JSON.stringify({ meterId: meter.id }),
       });
       const result = await r.json();
       if (result.success) {
@@ -122,12 +133,13 @@ export default function ReadingsPage() {
           ...(form.tariff3Kwh !== "" && { tariff3Kwh: parseFloat(form.tariff3Kwh) }),
           ...(form.tariff4Kwh !== "" && { tariff4Kwh: parseFloat(form.tariff4Kwh) }),
           readMethod: form.readMethod,
+          applyMeterOffset: form.applyMeterOffset,
           notes: form.notes,
         }),
       });
       toast.success("Reading saved");
       setShowForm(false);
-      setForm({ customerId: "", meterId: "", readingDate: nowForInput(), tariff1Kwh: "", tariff2Kwh: "", tariff3Kwh: "", tariff4Kwh: "", readMethod: "manual", notes: "" });
+      setForm({ customerId: "", meterId: "", readingDate: nowForInput(), tariff1Kwh: "", tariff2Kwh: "", tariff3Kwh: "", tariff4Kwh: "", readMethod: "manual", applyMeterOffset: true, notes: "" });
       load();
     } finally {
       setLoading(false);
@@ -507,6 +519,11 @@ export default function ReadingsPage() {
                         {r.readMethod === "modbus" ? <Wifi className="w-3 h-3" /> : null}
                         {r.readMethod}
                       </span>
+                      {hasOffsets(r) && (
+                        <span title={`Meter offset applied\n${readingOffsetsSummary(r)}`} className="ml-1 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 cursor-help">
+                          Adjusted
+                        </span>
+                      )}
                     </td>
                     <td className="px-5 py-3.5">
                       <div className="flex flex-wrap gap-1">
@@ -613,6 +630,27 @@ export default function ReadingsPage() {
                   </div>
                 </div>
 
+                {formMeter && hasOffsets(formMeter) && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2">
+                    <label className="flex items-center gap-2 text-sm font-medium text-amber-800">
+                      <input type="checkbox" checked={form.applyMeterOffset} onChange={(e) => setForm({ ...form, applyMeterOffset: e.target.checked })} className="rounded border-amber-300" />
+                      Apply meter offset
+                    </label>
+                    <div className="text-xs text-amber-700 space-y-0.5 font-mono">
+                      {TARIFF_NUMBERS.filter(n => getOffset(formMeter, n) !== 0).map(n => {
+                        const raw = parseFloat(form[`tariff${n}Kwh`]);
+                        const offset = getOffset(formMeter, n);
+                        return (
+                          <div key={n}>
+                            T{n}: {formatOffset(offset)} kWh{!isNaN(raw) && form.applyMeterOffset ? ` → saved as ${(Math.round((raw + offset) * 100) / 100).toFixed(2)}` : ""}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {!form.applyMeterOffset && <p className="text-xs text-amber-700">Values will be saved exactly as entered.</p>}
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1.5">Method</label>
                   <select value={form.readMethod} onChange={(e) => setForm({ ...form, readMethod: e.target.value as "manual" | "modbus" })} className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
@@ -645,6 +683,11 @@ export default function ReadingsPage() {
                 <button onClick={() => setEditReading(null)} className="p-2 rounded-lg hover:bg-slate-100 text-slate-500">✕</button>
               </div>
               <div className="p-6 space-y-4">
+                {hasOffsets(editReading) && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-700 whitespace-pre-line">
+                    {`These values already include the meter offset:\n${readingOffsetsSummary(editReading)}`}
+                  </p>
+                )}
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1.5">Reading Date &amp; Time</label>
                   <input type="datetime-local" value={editForm.readingDate} onChange={(e) => setEditForm({ ...editForm, readingDate: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />

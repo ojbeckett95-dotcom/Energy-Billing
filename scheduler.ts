@@ -3,6 +3,7 @@
 
 import { readData, writeData, generateBillId, generateId, getActiveTariffId, saveBillPDFToFile } from "./src/lib/db";
 import { readMeterTCP } from "./src/lib/modbus";
+import { applyMeterOffsets, hasOffsets } from "./src/lib/meter-offsets";
 import { generateBillPDF } from "./src/lib/pdf-generator";
 import { sendBillEmail, sendBillEmailFailureNotification } from "./src/lib/email";
 import type { Bill, MeterReading, Customer, SchedulerSettings } from "./src/lib/types";
@@ -45,22 +46,25 @@ async function runAutoReadings() {
       );
 
       if (result.success && result.tariff1Kwh !== undefined && result.tariff2Kwh !== undefined) {
+        const values = applyMeterOffsets({
+          tariff1Kwh: result.tariff1Kwh,
+          tariff2Kwh: result.tariff2Kwh,
+          ...(result.tariff3Kwh !== undefined && { tariff3Kwh: result.tariff3Kwh }),
+          ...(result.tariff4Kwh !== undefined && { tariff4Kwh: result.tariff4Kwh }),
+        }, meter);
         const reading: MeterReading = {
           id: generateId(),
           customerId: meter.customerId,
           meterId: meter.id,
           readingDate: new Date().toISOString(),
-          tariff1Kwh: result.tariff1Kwh,
-          tariff2Kwh: result.tariff2Kwh,
-          ...(result.tariff3Kwh !== undefined && { tariff3Kwh: result.tariff3Kwh }),
-          ...(result.tariff4Kwh !== undefined && { tariff4Kwh: result.tariff4Kwh }),
+          ...values,
           readMethod: "modbus",
         };
         const fresh = readData();
         fresh.meterReadings.push(reading);
         writeData(fresh);
         ok++;
-        console.log(`[scheduler]   ✓ ${meter.name}: T1=${result.tariff1Kwh} T2=${result.tariff2Kwh} kWh`);
+        console.log(`[scheduler]   ✓ ${meter.name}: T1=${reading.tariff1Kwh} T2=${reading.tariff2Kwh} kWh${hasOffsets(meter) ? ` (raw T1=${result.tariff1Kwh} T2=${result.tariff2Kwh}, offsets applied)` : ""}`);
       } else {
         console.warn(`[scheduler]   ✗ ${meter.name}: ${result.error}`);
       }

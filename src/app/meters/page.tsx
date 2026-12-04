@@ -5,6 +5,15 @@ import { Plus, Pencil, Trash2, Server, Search, Wifi, RefreshCw, ChevronDown } fr
 import AppShell from "@/components/AppShell";
 import { toast } from "sonner";
 import type { Meter, Customer, ModbusRegisterType, ModbusDataType } from "@/lib/types";
+import { TARIFF_NUMBERS, offsetKey, getOffset, hasOffsets, formatOffset } from "@/lib/meter-offsets";
+
+type OffsetInputs = Record<ReturnType<typeof offsetKey>, string>;
+
+const EMPTY_OFFSETS: OffsetInputs = { tariff1OffsetKwh: "", tariff2OffsetKwh: "", tariff3OffsetKwh: "", tariff4OffsetKwh: "" };
+
+function offsetsSummary(m: Meter): string {
+  return TARIFF_NUMBERS.filter(n => getOffset(m, n) !== 0).map(n => `T${n} ${formatOffset(getOffset(m, n))} kWh`).join(", ");
+}
 
 const EMPTY_FORM = {
   serialNumber: "",
@@ -17,6 +26,7 @@ const EMPTY_FORM = {
   meterT2Register: undefined as number | undefined,
   registerType: "holding" as ModbusRegisterType,
   dataType: "float32" as ModbusDataType,
+  ...EMPTY_OFFSETS,
   notes: "",
 };
 
@@ -28,6 +38,7 @@ export default function MetersPage() {
   const [editId, setEditId] = useState<string | null>(null);
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showOffsets, setShowOffsets] = useState(false);
   const [loading, setLoading] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
 
@@ -48,6 +59,7 @@ export default function MetersPage() {
     setEditId(null);
     setForm({ ...EMPTY_FORM });
     setShowAdvanced(false);
+    setShowOffsets(false);
     setShowForm(true);
   }
 
@@ -64,8 +76,13 @@ export default function MetersPage() {
       meterT2Register: m.meterT2Register,
       registerType: m.registerType ?? "holding",
       dataType: m.dataType ?? "float32",
+      tariff1OffsetKwh: getOffset(m, 1) ? String(getOffset(m, 1)) : "",
+      tariff2OffsetKwh: getOffset(m, 2) ? String(getOffset(m, 2)) : "",
+      tariff3OffsetKwh: getOffset(m, 3) ? String(getOffset(m, 3)) : "",
+      tariff4OffsetKwh: getOffset(m, 4) ? String(getOffset(m, 4)) : "",
       notes: m.notes ?? "",
     });
+    setShowOffsets(hasOffsets(m));
     setShowAdvanced(!!(m.meterT1Register || m.meterT2Register || (m.registerType && m.registerType !== "holding") || (m.dataType && m.dataType !== "float32")));
     setShowForm(true);
   }
@@ -75,6 +92,7 @@ export default function MetersPage() {
       toast.error("Serial number and name are required");
       return;
     }
+    const offsets = Object.fromEntries(TARIFF_NUMBERS.map(n => [offsetKey(n), parseFloat(form[offsetKey(n)]) || 0]));
     setLoading(true);
     try {
       const body = {
@@ -88,6 +106,7 @@ export default function MetersPage() {
         ...(form.meterT2Register !== undefined && { meterT2Register: form.meterT2Register }),
         registerType: form.registerType,
         dataType: form.dataType,
+        ...offsets,
         notes: form.notes,
       };
       if (editId) {
@@ -131,18 +150,12 @@ export default function MetersPage() {
       const r = await fetch("/api/modbus/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ip: m.meterIp,
-          port: m.meterPort,
-          unitId: m.meterUnitId,
-          t1Register: m.meterT1Register,
-          t2Register: m.meterT2Register,
-          registerType: m.registerType,
-          dataType: m.dataType,
-        }),
+        body: JSON.stringify({ meterId: m.id }),
       });
       const result = await r.json();
-      if (result.success) {
+      if (result.success && result.adjusted) {
+        toast.success(`Connected! T1: ${result.adjusted.tariff1Kwh} kWh | T2: ${result.adjusted.tariff2Kwh} kWh (with offsets; raw T1: ${result.tariff1Kwh} | T2: ${result.tariff2Kwh})`);
+      } else if (result.success) {
         toast.success(`Connected! T1: ${result.tariff1Kwh} kWh | T2: ${result.tariff2Kwh} kWh`);
       } else {
         toast.error(`Failed: ${result.error}`);
@@ -219,6 +232,11 @@ export default function MetersPage() {
                       <td className="px-5 py-4 text-slate-700">{m.name}</td>
                       <td className="px-5 py-4 text-slate-500 text-xs font-mono">
                         {m.meterIp ? `${m.meterIp}:${m.meterPort} · u${m.meterUnitId}` : <span className="italic text-slate-400">Not configured</span>}
+                        {hasOffsets(m) && (
+                          <span title={`Offsets applied to new readings: ${offsetsSummary(m)}`} className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium font-sans bg-amber-50 text-amber-700">
+                            Offset
+                          </span>
+                        )}
                       </td>
                       <td className="px-5 py-4">
                         {customer ? (
@@ -418,6 +436,40 @@ export default function MetersPage() {
                           className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                         />
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowOffsets(v => !v)}
+                  className="flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-700 transition-colors"
+                >
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showOffsets ? "rotate-180" : ""}`} />
+                  Reading offsets
+                </button>
+
+                {showOffsets && (
+                  <div className="space-y-3">
+                    <p className="text-xs text-slate-500">
+                      kWh added to every new reading from this meter (Modbus and manual). Use a negative value to subtract. Existing readings are not changed.
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                      {TARIFF_NUMBERS.map(n => (
+                        <div key={n}>
+                          <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                            T{n} Offset <span className="text-slate-400">(kWh)</span>
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={form[offsetKey(n)]}
+                            onChange={(e) => setForm({ ...form, [offsetKey(n)]: e.target.value })}
+                            placeholder="0.00"
+                            className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}

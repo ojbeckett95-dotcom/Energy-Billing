@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readData, writeData, generateId } from "@/lib/db";
 import type { MeterReading } from "@/lib/types";
+import { applyMeterOffsets } from "@/lib/meter-offsets";
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -48,17 +49,15 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const body = await req.json() as Omit<MeterReading, "id">;
+  // applyMeterOffset (default true): body tariff values are raw and the meter's offsets are added
+  const { applyMeterOffset = true, ...body } = await req.json() as Omit<MeterReading, "id"> & { applyMeterOffset?: boolean };
   const data = readData();
+  const meter = body.meterId ? data.meters.find((m) => m.id === body.meterId) : undefined;
 
   // Auto-fill customerId from meter if not provided
-  let customerId = body.customerId;
-  if (!customerId && body.meterId) {
-    const meter = data.meters.find((m) => m.id === body.meterId);
-    if (meter) customerId = meter.customerId;
-  }
+  const customerId = body.customerId || meter?.customerId;
 
-  const reading: MeterReading = { ...body, customerId, id: generateId() };
+  const reading: MeterReading = { ...applyMeterOffsets(body, applyMeterOffset ? meter : undefined), customerId, id: generateId() };
   data.meterReadings.push(reading);
   writeData(data);
   return NextResponse.json(reading, { status: 201 });
