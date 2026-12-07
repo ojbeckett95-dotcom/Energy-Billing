@@ -62,6 +62,7 @@ describe("addAutoReading", () => {
     ["manual", { readMethod: "manual" as const }],
     ["billed", { billedInBillId: "bill-1" }],
     ["archived", { archived: true }],
+    ["noted", { notes: "Pulled and checked on site" }],
   ])("never replaces a %s reading", (_label, extra) => {
     const kept = reading("old", "2026-12-07T10:00:00.000Z", 100, 50, extra);
     const next = reading("new", "2026-12-07T10:01:00.000Z", 100, 50);
