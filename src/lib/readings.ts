@@ -51,6 +51,11 @@ const DECREASE_TOLERANCE_KWH = 0.01;
 /** Returns why `next` looks wrong compared with the meter's previous reading
  *  (a register went down, or jumped far beyond the last value), or null when it looks fine. */
 export function checkReadingSanity(previous: MeterReading | undefined, next: MeterReading): string | null {
+  const invalid = TARIFF_NUMBERS.filter((n) => {
+    const v = kwh(next, n);
+    return v !== undefined && !Number.isFinite(v);
+  });
+  if (invalid.length) return invalid.map((n) => `T${n} is not a number (${kwh(next, n)})`).join("; ");
   if (!previous) return null;
   const problems: string[] = [];
   for (const n of TARIFF_NUMBERS) {

@@ -100,6 +100,10 @@ describe("checkReadingSanity", () => {
     expect(checkReadingSanity(prev, reading("n", "x", 1234.57, 2345.68))).toBeNull();
   });
 
+  it("flags values that are not numbers, even on a first reading", () => {
+    expect(checkReadingSanity(undefined, reading("n", "2026-12-07T10:00:00.000Z", NaN, 50))).toMatch(/T1 is not a number/);
+  });
+
   it("flags a register that went down", () => {
     expect(checkReadingSanity(prev, reading("n", "x", 1200, 2345.68))).toBe("T1 went down from 1234.57 to 1200 kWh");
   });
