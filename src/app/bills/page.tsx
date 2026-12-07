@@ -460,7 +460,7 @@ export default function BillsPage() {
                         .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
                       const latestBill = bills
                         .filter(b => b.customerId === cid && (!autoMeterId || b.meterId === autoMeterId))
-                        .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd))[0];
+                        .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd) || b.generatedAt.localeCompare(a.generatedAt))[0];
                       const startDate = latestBill
                         ? latestBill.billingPeriodEnd.substring(0, 10)
                         : custReadings[0]?.readingDate.substring(0, 10) ?? "";
@@ -506,7 +506,7 @@ export default function BillsPage() {
                           .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
                         const latestBill = bills
                           .filter(b => b.customerId === form.customerId && (!mid || b.meterId === mid))
-                          .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd))[0];
+                          .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd) || b.generatedAt.localeCompare(a.generatedAt))[0];
                         const startDate = latestBill
                           ? latestBill.billingPeriodEnd.substring(0, 10)
                           : meterReadings[0]?.readingDate.substring(0, 10) ?? "";

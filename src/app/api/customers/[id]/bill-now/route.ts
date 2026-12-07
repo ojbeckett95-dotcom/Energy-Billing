@@ -29,7 +29,7 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
 
     const latestBill = data.bills
       .filter((b) => b.customerId === id && b.meterId === meter.id)
-      .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd))[0];
+      .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd) || b.generatedAt.localeCompare(a.generatedAt))[0];
 
     const openingReading = latestBill
       ? (data.meterReadings.find((r) => r.id === latestBill.closingReadingId) ?? meterReadings[0])
