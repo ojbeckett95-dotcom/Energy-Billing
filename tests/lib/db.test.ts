@@ -312,6 +312,11 @@ describe("exportData / importData", () => {
     expect(after.schedulerSettings).toBeDefined();
   });
 
+  it("accepts a backup with a reading whose value was saved as null", () => {
+    const bad = { ...reading("r1", "2026-02-01T00:00:00.000Z"), tariff1Kwh: null };
+    expect(importData({ customers: [], meterReadings: [bad] }).counts.meterReadings).toBe(1);
+  });
+
   it("drops bill PDF paths the app could not have written", () => {
     const bill = (id: string, pdfFilePath: string) => ({
       id, customerId: "c1", status: "draft", generatedAt: "2026-01-01", billingPeriodEnd: "2026-01-01", total: 1, pdfFilePath,

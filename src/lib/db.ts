@@ -311,7 +311,7 @@ const IMPORT_ARRAY_KEYS = ["customers", "meters", "tariffRates", "meterReadings"
 
 /** Fields the pages and billing code read without checking, per list. */
 const IMPORT_REQUIRED_FIELDS: Partial<Record<(typeof IMPORT_ARRAY_KEYS)[number], Record<string, "string" | "number">>> = {
-  meterReadings: { customerId: "string", readingDate: "string", tariff1Kwh: "number" },
+  meterReadings: { customerId: "string", readingDate: "string" },
   bills: { customerId: "string", status: "string", generatedAt: "string", billingPeriodEnd: "string", total: "number" },
 };
 
