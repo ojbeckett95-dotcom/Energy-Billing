@@ -351,6 +351,13 @@ export function importData(raw: unknown): { counts: Record<string, number>; back
     if (fs.existsSync(DATA_FILE)) copyDataFileTo(backupFile);
     const imported = normalizeData(parsed as Partial<AppData>);
     imported.authSettings = current.authSettings;
+    // PDF download and bill deletion use pdfFilePath directly, so only keep paths this app
+    // could have written (<storage dir>/<bill id>.pdf); other bills fall back to pdfBase64.
+    for (const bill of imported.bills) {
+      if (bill.pdfFilePath && (!path.isAbsolute(bill.pdfFilePath) || path.basename(bill.pdfFilePath) !== `${bill.id}.pdf`)) {
+        delete bill.pdfFilePath;
+      }
+    }
     writeData(imported);
     return {
       counts: Object.fromEntries(IMPORT_ARRAY_KEYS.map((k) => [k, imported[k].length])),

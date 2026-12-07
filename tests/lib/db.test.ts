@@ -312,6 +312,19 @@ describe("exportData / importData", () => {
     expect(after.schedulerSettings).toBeDefined();
   });
 
+  it("drops bill PDF paths the app could not have written", () => {
+    const bill = (id: string, pdfFilePath: string) => ({
+      id, customerId: "c1", status: "draft", generatedAt: "2026-01-01", billingPeriodEnd: "2026-01-01", total: 1, pdfFilePath,
+    });
+    const own = path.join(DATA_DIR, "pdfs", "b1.pdf");
+    importData({
+      customers: [],
+      meterReadings: [],
+      bills: [bill("b1", own), bill("b2", path.join(DATA_DIR, "app-data.json")), bill("b3", "b3.pdf")],
+    });
+    expect(readData().bills.map((b) => b.pdfFilePath)).toEqual([own, undefined, undefined]);
+  });
+
   it.each([
     ["not an object", [1, 2]],
     ["missing customers", { meterReadings: [] }],
