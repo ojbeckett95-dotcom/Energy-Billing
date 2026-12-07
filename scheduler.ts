@@ -1,14 +1,16 @@
 // Background scheduler: auto meter readings + auto billing
 // Run with: bun run scheduler.ts
 
-import { readData, updateData, generateBillId, generateId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "./src/lib/db";
+import { readData, updateData, backupDataFile, generateBillId, generateId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "./src/lib/db";
 import { readMeterTCP, writeTimeTCP, writeNightRateTCP } from "./src/lib/modbus";
 import { applyMeterOffsets, hasOffsets } from "./src/lib/meter-offsets";
+import { addAutoReading, checkReadingSanity, latestReadingForMeter, mapWithConcurrency, mergeMeterFailures } from "./src/lib/readings";
 import { generateBillPDF } from "./src/lib/pdf-generator";
 import { sendBillEmail, sendBillEmailFailureNotification } from "./src/lib/email";
 import type { Bill, MeterReading, Customer, SchedulerSettings, TariffRate, AppData, Meter } from "./src/lib/types";
 
 const CHECK_INTERVAL_MS = 60_000; // check every minute
+const POLL_CONCURRENCY = 10;      // meters read/written at the same time
 let lastTimeSyncHour = -1; // tracks last hour we sent time to meters
 let lastReadingDate = "";  // YYYY-MM-DD — tracks date change so we force a midnight reading
 
@@ -34,13 +36,18 @@ async function runAutoReadings() {
   const meters = data.meters;
   console.log(`[scheduler] Auto-readings: polling ${meters.length} meter(s)...`);
 
-  let ok = 0;
-  const failures: Array<{ meterId: string; meterName: string; error: string }> = [];
-  for (const meter of meters) {
-    if (!meter.customerId) {
-      console.warn(`[scheduler]   skip ${meter.name}${meter.serialNumber ? ` (${meter.serialNumber})` : ""}: no customer assigned`);
-      continue;
-    }
+  type PollResult =
+    | { meter: Meter; raw: Pick<MeterReading, "tariff1Kwh" | "tariff2Kwh" | "tariff3Kwh" | "tariff4Kwh"> }
+    | { meter: Meter; error: string };
+
+  const polled = meters.filter((meter) => {
+    if (meter.customerId) return true;
+    console.warn(`[scheduler]   skip ${meter.name}${meter.serialNumber ? ` (${meter.serialNumber})` : ""}: no customer assigned`);
+    return false;
+  });
+
+  // Read meters in parallel so one unreachable meter's timeout doesn't hold up the rest.
+  const results = await mapWithConcurrency(polled, POLL_CONCURRENCY, async (meter): Promise<PollResult> => {
     try {
       const result = await readMeterTCP(
         meter.meterIp,
@@ -55,47 +62,62 @@ async function runAutoReadings() {
         meter.meterT4Register,
         meter.registerUnit,
       );
-
       if (result.success && result.tariff1Kwh !== undefined && result.tariff2Kwh !== undefined) {
-        // Use the latest saved offsets in case the meter was edited while polling
-        const currentMeter = readData().meters.find((m) => m.id === meter.id) ?? meter;
-        const values = applyMeterOffsets({
-          tariff1Kwh: result.tariff1Kwh,
-          tariff2Kwh: result.tariff2Kwh,
-          ...(result.tariff3Kwh !== undefined && { tariff3Kwh: result.tariff3Kwh }),
-          ...(result.tariff4Kwh !== undefined && { tariff4Kwh: result.tariff4Kwh }),
-        }, currentMeter);
-        const reading: MeterReading = {
-          id: generateId(),
-          customerId: meter.customerId,
-          meterId: meter.id,
-          readingDate: new Date().toISOString(),
-          ...values,
-          readMethod: "modbus",
+        return {
+          meter,
+          raw: {
+            tariff1Kwh: result.tariff1Kwh,
+            tariff2Kwh: result.tariff2Kwh,
+            ...(result.tariff3Kwh !== undefined && { tariff3Kwh: result.tariff3Kwh }),
+            ...(result.tariff4Kwh !== undefined && { tariff4Kwh: result.tariff4Kwh }),
+          },
         };
-        updateData((d) => { d.meterReadings.push(reading); });
-        ok++;
-        console.log(`[scheduler]   ✓ ${meter.name}: T1=${reading.tariff1Kwh} T2=${reading.tariff2Kwh} kWh${hasOffsets(currentMeter) ? ` (raw T1=${result.tariff1Kwh} T2=${result.tariff2Kwh}, offsets applied)` : ""}`);
-      } else {
-        const error = result.error ?? "Unknown error";
-        failures.push({ meterId: meter.id, meterName: meter.name, error });
-        console.warn(`[scheduler]   ✗ ${meter.name}: ${error}`);
       }
+      return { meter, error: result.error ?? "Unknown error" };
     } catch (err) {
-      const error = err instanceof Error ? err.message : "Unknown error";
-      failures.push({ meterId: meter.id, meterName: meter.name, error });
       console.error(`[scheduler]   error reading ${meter.name}:`, err);
+      return { meter, error: err instanceof Error ? err.message : "Unknown error" };
     }
-  }
+  });
 
+  let ok = 0;
   updateData((updated) => {
-    updated.schedulerSettings.lastAutoReadAt = new Date().toISOString();
     const timestamp = new Date().toISOString();
-    // Keep only the last 50 failures to prevent unbounded growth
-    updated.meterReadingFailures = [
-      ...(updated.meterReadingFailures ?? []),
-      ...failures.map((f) => ({ ...f, timestamp })),
-    ].slice(-50);
+    const failures: Array<{ meterId: string; meterName: string; error: string }> = [];
+    const recovered: string[] = [];
+    for (const r of results) {
+      const { meter } = r;
+      if ("error" in r) {
+        failures.push({ meterId: meter.id, meterName: meter.name, error: r.error });
+        console.warn(`[scheduler]   ✗ ${meter.name}: ${r.error}`);
+        continue;
+      }
+      // Use the latest saved offsets in case the meter was edited while polling
+      const currentMeter = updated.meters.find((m) => m.id === meter.id) ?? meter;
+      const reading: MeterReading = {
+        id: generateId(),
+        customerId: meter.customerId!,
+        meterId: meter.id,
+        readingDate: timestamp,
+        ...applyMeterOffsets(r.raw, currentMeter),
+        readMethod: "modbus",
+      };
+      const rawNote = hasOffsets(currentMeter) ? ` (raw T1=${r.raw.tariff1Kwh} T2=${r.raw.tariff2Kwh}, offsets applied)` : "";
+      const problem = checkReadingSanity(latestReadingForMeter(updated.meterReadings, meter.id), reading);
+      if (problem) {
+        const error = `Reading not saved: ${problem}. Check the meter's Register Unit and offsets; if the new value is right, enter it as a manual reading.`;
+        failures.push({ meterId: meter.id, meterName: meter.name, error });
+        console.warn(`[scheduler]   ✗ ${meter.name}: suspicious reading T1=${reading.tariff1Kwh} T2=${reading.tariff2Kwh} kWh${rawNote}: ${problem}`);
+        continue;
+      }
+      const { readings, replaced } = addAutoReading(updated.meterReadings, reading);
+      updated.meterReadings = readings;
+      recovered.push(meter.id);
+      ok++;
+      console.log(`[scheduler]   ✓ ${meter.name}: T1=${reading.tariff1Kwh} T2=${reading.tariff2Kwh} kWh${rawNote}${replaced ? " (unchanged, replaced previous reading)" : ""}`);
+    }
+    updated.schedulerSettings.lastAutoReadAt = timestamp;
+    updated.meterReadingFailures = mergeMeterFailures(updated.meterReadingFailures ?? [], failures, recovered, timestamp);
   });
   lastReadingDate = todayDateStr;
   console.log(`[scheduler] Auto-readings done: ${ok}/${meters.length} succeeded`);
@@ -116,7 +138,7 @@ async function runTimeSync() {
 
   console.log(`[scheduler] Time sync: sending time to ${meters.length} meter(s)...`);
   let ok = 0;
-  for (const meter of meters) {
+  await mapWithConcurrency(meters, POLL_CONCURRENCY, async (meter) => {
     try {
       const result = await writeTimeTCP(
         meter.meterIp,
@@ -133,7 +155,7 @@ async function runTimeSync() {
     } catch (err) {
       console.error(`[scheduler]   error syncing time to ${meter.name}:`, err);
     }
-  }
+  });
   lastTimeSyncHour = hour;
   console.log(`[scheduler] Time sync done: ${ok}/${meters.length} succeeded`);
 }
@@ -158,7 +180,7 @@ async function runNightRateSync() {
 
   console.log(`[scheduler] Night rate sync: sending config to ${meters.length} meter(s)...`);
   let ok = 0;
-  for (const meter of meters) {
+  await mapWithConcurrency(meters, POLL_CONCURRENCY, async (meter) => {
     try {
       const result = await writeNightRateTCP(
         meter.meterIp,
@@ -181,7 +203,7 @@ async function runNightRateSync() {
     } catch (err) {
       console.error(`[scheduler]   error syncing night rate to ${meter.name}:`, err);
     }
-  }
+  });
   console.log(`[scheduler] Night rate sync done: ${ok}/${meters.length} succeeded`);
 }
 
@@ -481,8 +503,18 @@ function runAutoArchive() {
   }
 }
 
+function runDailyBackup() {
+  try {
+    const file = backupDataFile();
+    if (file) console.log(`[scheduler] Daily backup saved to ${file}`);
+  } catch (err) {
+    console.error("[scheduler] Daily backup failed:", err);
+  }
+}
+
 async function tick() {
   try {
+    runDailyBackup();
     await runAutoReadings();
     await runTimeSync();
     await runNightRateSync();

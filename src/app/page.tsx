@@ -31,6 +31,8 @@ interface DashboardData {
     meterName: string;
     error: string;
     timestamp: string;
+    count?: number;
+    firstFailedAt?: string;
   }>;
 }
 
@@ -180,21 +182,28 @@ export default function DashboardPage() {
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-red-500" />
                 <h2 className="text-base font-semibold text-red-800">Meter Reading Alerts</h2>
-                <span className="text-xs text-red-500 ml-1">({data.recentFailures.length} recent failure{data.recentFailures.length !== 1 ? "s" : ""})</span>
+                <span className="text-xs text-red-500 ml-1">({data.recentFailures.length} meter{data.recentFailures.length !== 1 ? "s" : ""} failing)</span>
               </div>
               <button onClick={clearAlerts} className="text-xs text-red-600 hover:text-red-800 font-medium px-2.5 py-1 rounded border border-red-200 hover:bg-red-50 transition-colors">
                 Clear all
               </button>
             </div>
             <div className="space-y-2">
-              {data.recentFailures.map((f, i) => (
-                <div key={i} className="flex items-start gap-3 text-sm p-2.5 rounded-lg bg-red-50">
+              {data.recentFailures.map((f) => (
+                <div key={f.meterId} className="flex items-start gap-3 text-sm p-2.5 rounded-lg bg-red-50">
                   <AlertTriangle className="w-3.5 h-3.5 text-red-400 mt-0.5 flex-shrink-0" />
                   <div className="flex-1 min-w-0">
                     <span className="font-medium text-red-800">{f.meterName}</span>
                     <span className="text-red-600 ml-1.5">— {f.error}</span>
                   </div>
-                  <span className="text-xs text-red-400 flex-shrink-0">{formatDateTime(f.timestamp)}</span>
+                  <div className="text-right flex-shrink-0">
+                    <div className="text-xs text-red-400">Last seen {formatDateTime(f.timestamp)}</div>
+                    {(f.count ?? 1) > 1 && (
+                      <div className="text-xs text-red-400">
+                        {f.count} failures in a row{f.firstFailedAt ? ` since ${formatDateTime(f.firstFailedAt)}` : ""}
+                      </div>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

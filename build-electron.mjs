@@ -48,6 +48,19 @@ function copyDir(src, dest) {
   }
 }
 
+// ── 0. Build ID (shown in the sidebar and the installer filename) ─────────────
+function gitBuildId() {
+  try {
+    const sha = execSync("git rev-parse --short HEAD", { cwd: __dirname }).toString().trim();
+    const dirty = execSync("git status --porcelain", { cwd: __dirname }).toString().trim() !== "";
+    return dirty ? `${sha}-dirty` : sha;
+  } catch {
+    return "local";
+  }
+}
+process.env.EB_BUILD_ID ||= gitBuildId();
+console.log(`\n▶ Build ID: ${process.env.EB_BUILD_ID}`);
+
 // ── 1. Next.js build ──────────────────────────────────────────────────────────
 // Clean the previous prod build to avoid stale artifacts
 const buildOut = path.join(__dirname, NEXT_BUILD_DIR);

@@ -15,6 +15,12 @@ const {
   saveBillPDFToFile,
   archiveOldReadings,
   getActiveTariffId,
+  backupDataFile,
+  listBackups,
+  exportData,
+  importData,
+  BACKUP_DIR,
+  DAILY_BACKUPS_KEPT,
 } = await import("@/lib/db");
 
 const DATA_FILE = path.join(DATA_DIR, "app-data.json");
@@ -223,5 +229,97 @@ describe("getActiveTariffId", () => {
   it("returns an empty string for unknown customers or missing tariff plans", () => {
     expect(getActiveTariffId("nope", "2025-06-01", data)).toBe("");
     expect(getActiveTariffId("c3", "2025-06-01", data)).toBe("");
+  });
+});
+
+describe("backupDataFile", () => {
+  beforeEach(() => {
+    fs.rmSync(BACKUP_DIR, { recursive: true, force: true });
+    fs.rmSync(DATA_FILE, { force: true });
+  });
+
+  it("does nothing before the data file exists", () => {
+    expect(backupDataFile(new Date(2026, 11, 7))).toBeNull();
+  });
+
+  it("saves one copy per day, and a forced backup replaces today's copy", () => {
+    const data = readData();
+    const first = backupDataFile(new Date(2026, 11, 7, 9));
+    expect(first).toBe(path.join(BACKUP_DIR, "app-data-2026-12-07.json"));
+    expect(fs.readFileSync(first!, "utf-8")).toBe(fs.readFileSync(DATA_FILE, "utf-8"));
+
+    data.customers.push({ id: "c-new" } as AppData["customers"][number]);
+    writeData(data);
+    expect(backupDataFile(new Date(2026, 11, 7, 18))).toBeNull();
+    expect(JSON.parse(fs.readFileSync(first!, "utf-8")).customers).toHaveLength(0);
+
+    backupDataFile(new Date(2026, 11, 7, 18), true);
+    expect(JSON.parse(fs.readFileSync(first!, "utf-8")).customers).toHaveLength(1);
+  });
+
+  it(`keeps only the newest ${DAILY_BACKUPS_KEPT} daily copies`, () => {
+    readData();
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    fs.writeFileSync(path.join(BACKUP_DIR, "app-data-before-import-x.json"), "{}");
+    for (let day = 1; day <= DAILY_BACKUPS_KEPT + 3; day++) backupDataFile(new Date(2026, 0, day));
+    const names = fs.readdirSync(BACKUP_DIR).sort();
+    expect(names).toHaveLength(DAILY_BACKUPS_KEPT + 1);
+    expect(names).toContain("app-data-before-import-x.json");
+    expect(names).not.toContain("app-data-2026-01-03.json");
+    expect(names).toContain("app-data-2026-01-04.json");
+    expect(listBackups()).toHaveLength(DAILY_BACKUPS_KEPT + 1);
+  });
+});
+
+describe("exportData / importData", () => {
+  beforeEach(() => {
+    fs.rmSync(BACKUP_DIR, { recursive: true, force: true });
+    fs.rmSync(DATA_FILE, { force: true });
+  });
+
+  it("exports everything except the login settings", () => {
+    const data = readData();
+    data.authSettings.passwordHash = "secret-hash";
+    data.meterReadings.push(reading("r1", "2026-01-01T00:00:00.000Z"));
+    writeData(data);
+    const exported = exportData() as Record<string, unknown>;
+    expect(exported.authSettings).toBeUndefined();
+    expect(exported.meterReadings).toHaveLength(1);
+    expect(JSON.stringify(exported)).not.toContain("secret-hash");
+  });
+
+  it("replaces the data, keeps the current password and backs up what was there", () => {
+    const data = readData();
+    data.authSettings.passwordHash = "current-hash";
+    data.meterReadings.push(reading("r-old", "2026-01-01T00:00:00.000Z"));
+    writeData(data);
+    const before = fs.readFileSync(DATA_FILE, "utf-8");
+
+    const result = importData({
+      customers: [{ id: "c1" }],
+      meterReadings: [reading("r1", "2026-02-01T00:00:00.000Z"), reading("r2", "2026-03-01T00:00:00.000Z")],
+      bills: [],
+      authSettings: { passwordHash: "imported-hash" },
+      branding: { companyName: "Imported Co" },
+    });
+
+    expect(result.counts).toMatchObject({ customers: 1, meterReadings: 2, bills: 0, meters: 0 });
+    expect(fs.readFileSync(result.backupFile, "utf-8")).toBe(before);
+    const after = readData();
+    expect(after.meterReadings.map((r) => r.id)).toEqual(["r1", "r2"]);
+    expect(after.authSettings.passwordHash).toBe("current-hash");
+    expect(after.branding.companyName).toBe("Imported Co");
+    expect(after.schedulerSettings).toBeDefined();
+  });
+
+  it.each([
+    ["not an object", [1, 2]],
+    ["missing customers", { meterReadings: [] }],
+    ["a non-list field", { customers: [], meterReadings: [], bills: "nope" }],
+  ])("rejects a file that is %s and leaves the data alone", (_label, raw) => {
+    readData();
+    const before = fs.readFileSync(DATA_FILE, "utf-8");
+    expect(() => importData(raw)).toThrow();
+    expect(fs.readFileSync(DATA_FILE, "utf-8")).toBe(before);
   });
 });

@@ -131,8 +131,12 @@ export function readData(): AppData {
     quarantine(new Error("data file does not contain a JSON object"));
   }
 
+  return normalizeData(parsed);
+}
+
+/** Fills in defaults for any keys missing from a parsed data file. */
+function normalizeData(parsed: Partial<AppData>): AppData {
   const defaults = makeDefaultData();
-  // Merge with defaults to handle any missing keys
   return {
     customers: parsed.customers ?? [],
     meters: parsed.meters ?? [],
@@ -250,6 +254,98 @@ export function saveBillPDFToFile(billId: string, pdfBytes: Uint8Array, storageP
   const filePath = path.join(dir, `${billId}.pdf`);
   fs.writeFileSync(filePath, pdfBytes);
   return filePath;
+}
+
+// ── Backups ──────────────────────────────────────────────────────────────────
+
+export const BACKUP_DIR = path.join(DATA_DIR, "backups");
+export const DAILY_BACKUPS_KEPT = 14;
+const DAILY_BACKUP_RE = /^app-data-(\d{4}-\d{2}-\d{2})\.json$/;
+
+export interface BackupInfo { name: string; size: number; createdAt: string }
+
+function localDateStr(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function copyDataFileTo(target: string): void {
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const tmp = `${target}.tmp`;
+  fs.copyFileSync(DATA_FILE, tmp);
+  fs.renameSync(tmp, target);
+}
+
+/** Copies app-data.json to backups/app-data-YYYY-MM-DD.json unless today's copy exists
+ *  (or `force`), then deletes daily copies beyond the newest DAILY_BACKUPS_KEPT.
+ *  Returns the backup's path, or null when nothing was written. */
+export function backupDataFile(now = new Date(), force = false): string | null {
+  if (!fs.existsSync(DATA_FILE)) return null;
+  const target = path.join(BACKUP_DIR, `app-data-${localDateStr(now)}.json`);
+  if (!force && fs.existsSync(target)) return null;
+  const release = acquireLock();
+  try {
+    copyDataFileTo(target);
+  } finally {
+    release();
+  }
+  const daily = fs.readdirSync(BACKUP_DIR).filter((f) => DAILY_BACKUP_RE.test(f)).sort();
+  for (const old of daily.slice(0, Math.max(0, daily.length - DAILY_BACKUPS_KEPT))) {
+    try { fs.unlinkSync(path.join(BACKUP_DIR, old)); } catch { /* best effort */ }
+  }
+  return target;
+}
+
+/** Backups in the backups folder, newest first. */
+export function listBackups(): BackupInfo[] {
+  if (!fs.existsSync(BACKUP_DIR)) return [];
+  return fs.readdirSync(BACKUP_DIR)
+    .filter((f) => f.endsWith(".json"))
+    .map((name) => {
+      const stat = fs.statSync(path.join(BACKUP_DIR, name));
+      return { name, size: stat.size, createdAt: stat.mtime.toISOString() };
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+const IMPORT_ARRAY_KEYS = ["customers", "meters", "tariffRates", "meterReadings", "bills", "customerTariffSchedules"] as const;
+
+/** The data file's contents for export, without the login password hash and session secret. */
+export function exportData(): Omit<AppData, "authSettings"> {
+  const { authSettings: _, ...rest } = readData();
+  return rest;
+}
+
+/** Replaces all data with an exported/backup file's contents. The current data is first
+ *  copied to backups/app-data-before-import-<time>.json, and the current login password
+ *  and session are kept, so the import cannot lock anyone out. */
+export function importData(raw: unknown): { counts: Record<string, number>; backupFile: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("The file does not contain Energy Billing data");
+  }
+  const parsed = raw as Record<string, unknown>;
+  if (!Array.isArray(parsed.customers) || !Array.isArray(parsed.meterReadings)) {
+    throw new Error("The file does not contain Energy Billing data (no customers or meter readings)");
+  }
+  for (const key of IMPORT_ARRAY_KEYS) {
+    if (parsed[key] !== undefined && !Array.isArray(parsed[key])) throw new Error(`"${key}" must be a list`);
+  }
+
+  ensureDataDir();
+  const release = acquireLock();
+  try {
+    const current = readData();
+    const backupFile = path.join(BACKUP_DIR, `app-data-before-import-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
+    if (fs.existsSync(DATA_FILE)) copyDataFileTo(backupFile);
+    const imported = normalizeData(parsed as Partial<AppData>);
+    imported.authSettings = current.authSettings;
+    writeData(imported);
+    return {
+      counts: Object.fromEntries(IMPORT_ARRAY_KEYS.map((k) => [k, imported[k].length])),
+      backupFile,
+    };
+  } finally {
+    release();
+  }
 }
 
 const ARCHIVE_FILE = path.join(DATA_DIR, "readings-archive.json");

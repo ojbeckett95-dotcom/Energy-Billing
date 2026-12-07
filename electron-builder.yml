@@ -47,6 +47,8 @@ win:
         - x64
 
 nsis:
+  # EB_BUILD_ID (short commit, plus "-dirty" for uncommitted changes) is set by build-electron.mjs
+  artifactName: ${productName} Setup ${version}-${env.EB_BUILD_ID}.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
