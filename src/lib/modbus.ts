@@ -109,7 +109,11 @@ export async function readMeterTCP(
   } finally {
     // Always release the socket — a read failure used to leak the connection.
     try {
-      await new Promise<void>((resolve) => client.close(() => resolve()));
+      // close() never calls back after a refused connection, so don't wait on it forever.
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 1000);
+        client.close(() => { clearTimeout(timer); resolve(); });
+      });
     } catch {
       // already closed
     }

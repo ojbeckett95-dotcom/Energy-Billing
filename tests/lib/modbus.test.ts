@@ -54,6 +54,13 @@ describe("readMeterTCP", () => {
     expect(close).toHaveBeenCalled();
   });
 
+  it("returns the error when the connection is refused and close() never calls back", async () => {
+    connectTCP.mockRejectedValueOnce(new Error("connect ECONNREFUSED"));
+    close.mockImplementationOnce(() => {});
+    const result = await readMeterTCP("10.0.0.5", 502, 1);
+    expect(result).toEqual({ success: false, error: "connect ECONNREFUSED" });
+  });
+
   it("reads the default holding registers when none are supplied", async () => {
     queueReads([words(1, "float32"), words(2, "float32")]);
     await readMeterTCP("10.0.0.5", 502, 1);
