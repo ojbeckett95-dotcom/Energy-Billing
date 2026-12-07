@@ -315,7 +315,7 @@ export async function generateBillPDF(
     }
     y -= 22;
 
-    const billingDays = bill.billingPeriodStart === bill.billingPeriodEnd ? 1 : Math.ceil(
+    const billingDays = bill.billingPeriodStart === bill.billingPeriodEnd ? (bill.standingCharge > 0 ? 1 : 0) : Math.ceil(
       (new Date(bill.billingPeriodEnd).getTime() - new Date(bill.billingPeriodStart).getTime()) /
         (1000 * 60 * 60 * 24)
     );
