@@ -28,6 +28,7 @@ const EMPTY_FORM = {
   meterT4Register: undefined as number | undefined,
   registerType: "holding" as ModbusRegisterType,
   dataType: "float32" as ModbusDataType,
+  registerUnit: "Wh" as "Wh" | "kWh",
   ...EMPTY_OFFSETS,
   hourRegister: undefined as number | undefined,
   minuteRegister: undefined as number | undefined,
@@ -93,6 +94,7 @@ export default function MetersPage() {
       meterT4Register: m.meterT4Register,
       registerType: m.registerType ?? "holding",
       dataType: m.dataType ?? "float32",
+      registerUnit: m.registerUnit ?? "Wh",
       tariff1OffsetKwh: getOffset(m, 1) ? String(getOffset(m, 1)) : "",
       tariff2OffsetKwh: getOffset(m, 2) ? String(getOffset(m, 2)) : "",
       tariff3OffsetKwh: getOffset(m, 3) ? String(getOffset(m, 3)) : "",
@@ -110,7 +112,7 @@ export default function MetersPage() {
       notes: m.notes ?? "",
     });
     setShowOffsets(hasOffsets(m));
-    setShowAdvanced(!!(TARIFF_NUMBERS.some(n => m[registerKey(n)] !== undefined) || (m.registerType && m.registerType !== "holding") || (m.dataType && m.dataType !== "float32") || m.hourRegister !== undefined || m.minuteRegister !== undefined || m.nightRateStartHour !== undefined || m.nightRateStartHourRegister !== undefined));
+    setShowAdvanced(!!(TARIFF_NUMBERS.some(n => m[registerKey(n)] !== undefined) || (m.registerType && m.registerType !== "holding") || (m.dataType && m.dataType !== "float32") || m.registerUnit === "kWh" || m.hourRegister !== undefined || m.minuteRegister !== undefined || m.nightRateStartHour !== undefined || m.nightRateStartHourRegister !== undefined));
     setShowForm(true);
   }
 
@@ -145,6 +147,7 @@ export default function MetersPage() {
         ...(form.nightRateEndMinuteRegister !== undefined && { nightRateEndMinuteRegister: form.nightRateEndMinuteRegister }),
         registerType: form.registerType,
         dataType: form.dataType,
+        registerUnit: form.registerUnit,
         ...offsets,
         notes: form.notes,
       };
@@ -528,6 +531,19 @@ export default function MetersPage() {
                           <option value="uint16">UINT16 (1 reg, unsigned)</option>
                           <option value="int32">INT32 / DINT (2 regs, signed)</option>
                           <option value="uint32">UINT32 / UDINT (2 regs, unsigned)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                          Register Unit
+                        </label>
+                        <select
+                          value={form.registerUnit}
+                          onChange={(e) => setForm({ ...form, registerUnit: e.target.value as "Wh" | "kWh" })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        >
+                          <option value="Wh">Wh (divided by 1000)</option>
+                          <option value="kWh">kWh (used as read)</option>
                         </select>
                       </div>
                     </div>

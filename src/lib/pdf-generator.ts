@@ -65,6 +65,13 @@ function drawRect(
   });
 }
 
+// Split bills can mix VAT rates, so only show a percentage when there is one rate.
+function vatLabel(bill: Bill, tariff: TariffRate): string {
+  const rates = new Set((bill.segments ?? []).map(s => s.vatRate ?? tariff.vatRate));
+  if (rates.size > 1) return "VAT";
+  return `VAT (${rates.size === 1 ? [...rates][0] : tariff.vatRate}%)`;
+}
+
 export async function generateBillPDF(
   bill: Bill,
   customer: Customer,
@@ -339,7 +346,7 @@ export async function generateBillPDF(
 
   const totalsRows = [
     ["Subtotal", formatCurrency(bill.subtotal)],
-    [`VAT (${tariff.vatRate}%)`, formatCurrency(bill.vat)],
+    [vatLabel(bill, tariff), formatCurrency(bill.vat)],
   ];
 
   for (const [label, value] of totalsRows) {

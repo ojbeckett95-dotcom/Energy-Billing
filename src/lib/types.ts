@@ -35,6 +35,7 @@ export interface Meter {
   meterT4Register?: number;
   registerType?: ModbusRegisterType; // default "holding"
   dataType?: ModbusDataType;         // default "float32"
+  registerUnit?: "Wh" | "kWh";       // unit the energy registers report; default "Wh" (divided by 1000)
   // Per-tariff kWh correction added to every new reading (negative subtracts); 0/undefined = none
   tariff1OffsetKwh?: number;
   tariff2OffsetKwh?: number;
@@ -123,6 +124,8 @@ export interface BillSegment {
   tariff3Cost?: number;
   tariff4Cost?: number;
   standingCharge: number;
+  vatRate?: number;  // absent on bills from v1.4
+  vat?: number;
   tariff1RatePerKwh: number;
   tariff2RatePerKwh: number;
   tariff3RatePerKwh?: number;

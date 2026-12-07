@@ -55,7 +55,9 @@ export async function readMeterTCP(
   dataType: ModbusDataType = "float32",
   t3Register?: number,
   t4Register?: number,
+  registerUnit: "Wh" | "kWh" = "Wh",
 ): Promise<ModbusReadResult> {
+  const divisor = registerUnit === "kWh" ? 1 : 1000;
   const t1 = t1Register ?? T1_REG;
   const t2 = t2Register ?? T2_REG;
   const count = REGISTER_COUNT[dataType];
@@ -75,21 +77,21 @@ export async function readMeterTCP(
       : client.readHoldingRegisters.bind(client);
 
     const t1Data = await readFn(t1, count);
-    const tariff1Kwh = parseRegisters(t1Data.data, dataType) / 1000;
+    const tariff1Kwh = parseRegisters(t1Data.data, dataType) / divisor;
 
     const t2Data = await readFn(t2, count);
-    const tariff2Kwh = parseRegisters(t2Data.data, dataType) / 1000;
+    const tariff2Kwh = parseRegisters(t2Data.data, dataType) / divisor;
 
     let tariff3Kwh: number | undefined;
     if (t3Register !== undefined) {
       const t3Data = await readFn(t3Register, count);
-      tariff3Kwh = Math.round(parseRegisters(t3Data.data, dataType) / 1000 * 100) / 100;
+      tariff3Kwh = Math.round(parseRegisters(t3Data.data, dataType) / divisor * 100) / 100;
     }
 
     let tariff4Kwh: number | undefined;
     if (t4Register !== undefined) {
       const t4Data = await readFn(t4Register, count);
-      tariff4Kwh = Math.round(parseRegisters(t4Data.data, dataType) / 1000 * 100) / 100;
+      tariff4Kwh = Math.round(parseRegisters(t4Data.data, dataType) / divisor * 100) / 100;
     }
 
     return {

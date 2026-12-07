@@ -67,6 +67,9 @@ export function normalizeMeterInput(body: Record<string, unknown>): string | nul
       return `T${n} register must be a whole number from 0 to ${MAX_REGISTER}`;
     }
   }
+  if (body.registerUnit !== undefined && body.registerUnit !== null && body.registerUnit !== "Wh" && body.registerUnit !== "kWh") {
+    return "Register unit must be Wh or kWh";
+  }
   for (const [key, max, label] of CLOCK_FIELDS) {
     const v = body[key];
     if (v === undefined || v === null) continue;

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, updateData, generateBillId, saveBillPDFToFile, calculateSegmentedBill } from "@/lib/db";
+import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "@/lib/db";
 import { generateBillPDF } from "@/lib/pdf-generator";
 import { parseBody, generateBillSchema, idListSchema } from "@/lib/validation";
 import type { Bill } from "@/lib/types";
@@ -66,11 +66,14 @@ export async function POST(req: NextRequest) {
   const closingReading = data.meterReadings.find((r) => r.id === body.closingReadingId);
   if (!closingReading) return NextResponse.json({ error: "Closing reading not found" }, { status: 404 });
 
-  // Use segmented billing to handle tariff changes within the billing period
+  // Split the bill on scheduled tariff changes, unless the operator picked a
+  // different tariff than the scheduled one, which then applies to the whole period.
+  const scheduledTariffId = getActiveTariffId(body.customerId, body.billingPeriodStart, data);
   const segResult = calculateSegmentedBill(
     body.customerId, body.meterId,
     body.billingPeriodStart, body.billingPeriodEnd,
     openingReading, closingReading, data,
+    body.tariffRateId !== scheduledTariffId ? body.tariffRateId : undefined,
   );
   if ("error" in segResult) {
     return NextResponse.json({ error: segResult.error }, { status: 400 });

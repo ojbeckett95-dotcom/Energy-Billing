@@ -85,6 +85,12 @@ describe("readMeterTCP", () => {
     expect("tariff4Kwh" in t3Only).toBe(false);
   });
 
+  it("uses register values as-is when the meter reports kWh", async () => {
+    queueReads([words(12.34, "float32"), words(5, "float32"), words(7, "float32")]);
+    const result = await readMeterTCP("1.2.3.4", 502, 1, 5000, 10, 20, "holding", "float32", 30, undefined, "kWh");
+    expect(result).toEqual({ success: true, tariff1Kwh: 12.34, tariff2Kwh: 5, tariff3Kwh: 7 });
+  });
+
   it("uses input registers when the register type is input", async () => {
     queueReads([words(5000, "float32"), words(6000, "float32")], readInputRegisters);
     const result = await readMeterTCP("1.2.3.4", 502, 1, 5000, 10, 20, "input");

@@ -132,4 +132,5 @@ export const modbusReadSchema = z.object({
   t4Register: z.number().int().min(0).max(65535).optional(),
   registerType: z.enum(["holding", "input"]).optional(),
   dataType: z.enum(["float32", "float64", "int16", "uint16", "int32", "uint32"]).optional(),
+  registerUnit: z.enum(["Wh", "kWh"]).optional(),
 });

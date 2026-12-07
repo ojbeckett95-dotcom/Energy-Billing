@@ -53,6 +53,7 @@ async function runAutoReadings() {
         meter.dataType,
         meter.meterT3Register,
         meter.meterT4Register,
+        meter.registerUnit,
       );
 
       if (result.success && result.tariff1Kwh !== undefined && result.tariff2Kwh !== undefined) {
