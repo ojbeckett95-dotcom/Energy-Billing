@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import type { AppData, AuthSettings, BrandingSettings, EmailSettings, MeterReading, SchedulerSettings } from "./types";
+import type { AppData, AuthSettings, BrandingSettings, EmailSettings, MeterReading, SchedulerSettings, BillSegment } from "./types";
 
 
 const DATA_DIR = process.env.DATA_DIR ?? path.join(process.cwd(), "data");
@@ -85,6 +85,7 @@ function makeDefaultData(): AppData {
     emailSettings: { ...DEFAULT_EMAIL_SETTINGS },
     schedulerSettings: { ...DEFAULT_SCHEDULER_SETTINGS },
     authSettings: makeDefaultAuthSettings(),
+    meterReadingFailures: [],
   };
 }
 
@@ -143,6 +144,7 @@ export function readData(): AppData {
     emailSettings: { ...defaults.emailSettings, ...(parsed.emailSettings ?? {}) },
     schedulerSettings: { ...defaults.schedulerSettings, ...(parsed.schedulerSettings ?? {}) },
     authSettings: { ...defaults.authSettings, ...(parsed.authSettings ?? {}) },
+    meterReadingFailures: parsed.meterReadingFailures ?? [],
   };
 }
 
@@ -294,3 +296,165 @@ export function getActiveTariffId(customerId: string, date: string, data: AppDat
   if (schedule) return schedule.tariffRateId;
   return data.customers.find(c => c.id === customerId)?.tariffPlanId ?? "";
 }
+
+export interface BillingSegmentResult {
+  segments: BillSegment[];
+  tariff1Usage: number;
+  tariff2Usage: number;
+  tariff3Usage?: number;
+  tariff4Usage?: number;
+  tariff1Cost: number;
+  tariff2Cost: number;
+  tariff3Cost?: number;
+  tariff4Cost?: number;
+  standingCharge: number;
+  billingDays: number;
+  subtotal: number;
+  vat: number;
+  total: number;
+}
+
+/**
+ * Splits a billing period into tariff-rate segments when the customer has
+ * scheduled tariff changes within the period. Returns usage/cost per segment
+ * and the consolidated totals. If no tariff changes occur, returns a single
+ * segment with the tariff active at billingPeriodStart.
+ */
+export function calculateSegmentedBill(
+  customerId: string,
+  meterId: string | undefined,
+  billingPeriodStart: string,
+  billingPeriodEnd: string,
+  openingReading: MeterReading,
+  closingReading: MeterReading,
+  data: AppData,
+  tariffOverrideId?: string,
+): BillingSegmentResult | { error: string } {
+  if (openingReading.id === closingReading.id) {
+    return { error: "Opening and closing readings are the same" };
+  }
+
+  // Boundary readings come from the billed meter (or the endpoints' common meter when
+  // none was chosen), and only from between the opening and closing readings.
+  const scopeMeterId = meterId ?? (openingReading.meterId === closingReading.meterId ? openingReading.meterId : undefined);
+  const meterReadings = data.meterReadings
+    .filter(r => r.meterId === scopeMeterId && (scopeMeterId !== undefined || r.customerId === customerId))
+    .filter(r => r.readingDate >= openingReading.readingDate && r.readingDate <= closingReading.readingDate)
+    .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
+
+  // Tariff schedule changes within the billing period (none when a tariff is forced)
+  const changes = tariffOverrideId ? [] : data.customerTariffSchedules
+    .filter(s => s.customerId === customerId && s.effectiveFrom > billingPeriodStart && s.effectiveFrom <= billingPeriodEnd)
+    .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+
+  // Each change's boundary is the first reading on or after its date, so no usage is lost
+  // when the midnight reading is missing. boundaries.length === changes.length + 2.
+  const boundaries: MeterReading[] = [openingReading];
+  for (const change of changes) {
+    boundaries.push(meterReadings.find(r => r.readingDate.substring(0, 10) >= change.effectiveFrom) ?? closingReading);
+  }
+  boundaries.push(closingReading);
+
+  const segments: BillSegment[] = [];
+  let totalT1Usage = 0, totalT2Usage = 0, totalT3Usage = 0, totalT4Usage = 0;
+  let totalT1Cost = 0, totalT2Cost = 0, totalT3Cost = 0, totalT4Cost = 0;
+  let totalStandingCharge = 0, totalVat = 0;
+
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const segOpening = boundaries[i];
+    const segClosing = boundaries[i + 1];
+
+    const periodStart = i === 0 ? billingPeriodStart : changes[i - 1].effectiveFrom;
+    const periodEnd = i === boundaries.length - 2 ? billingPeriodEnd : changes[i].effectiveFrom;
+    // Keep zero-usage segments that span days (standing charge) and same-day segments with usage
+    if (periodStart > periodEnd || (periodStart === periodEnd && segOpening.id === segClosing.id)) continue;
+
+    const tariffId = tariffOverrideId ?? getActiveTariffId(customerId, periodStart, data);
+    const tariff = data.tariffRates.find(t => t.id === tariffId);
+    if (!tariff) return { error: `No tariff plan assigned for period starting ${periodStart}` };
+
+    // A same-day bill is charged one day; a same-day segment inside a longer bill none.
+    const days = billingPeriodStart === billingPeriodEnd ? 1 : Math.ceil(
+      (new Date(periodEnd).getTime() - new Date(periodStart).getTime()) / (1000 * 60 * 60 * 24),
+    );
+    let sT1Usage = 0, sT2Usage = 0, sT3Usage = 0, sT4Usage = 0;
+
+    if (segOpening.id !== segClosing.id) {
+      sT1Usage = Math.max(0, segClosing.tariff1Kwh - segOpening.tariff1Kwh);
+      sT2Usage = tariff.tariff2Enabled !== false
+        ? Math.max(0, segClosing.tariff2Kwh - segOpening.tariff2Kwh) : 0;
+      sT3Usage = tariff.tariff3Enabled
+        ? Math.max(0, (segClosing.tariff3Kwh ?? 0) - (segOpening.tariff3Kwh ?? 0)) : 0;
+      sT4Usage = tariff.tariff4Enabled
+        ? Math.max(0, (segClosing.tariff4Kwh ?? 0) - (segOpening.tariff4Kwh ?? 0)) : 0;
+    }
+
+    const sT1Cost = sT1Usage * tariff.tariff1RatePerKwh;
+    const sT2Cost = sT2Usage * tariff.tariff2RatePerKwh;
+    const sT3Cost = sT3Usage * (tariff.tariff3RatePerKwh ?? 0);
+    const sT4Cost = sT4Usage * (tariff.tariff4RatePerKwh ?? 0);
+    const sStandingCharge = days * tariff.standingChargePerDay;
+    const sVat = (sT1Cost + sT2Cost + sT3Cost + sT4Cost + sStandingCharge) * (tariff.vatRate / 100);
+
+    totalT1Usage += sT1Usage;
+    totalT2Usage += sT2Usage;
+    totalT3Usage += sT3Usage;
+    totalT4Usage += sT4Usage;
+    totalT1Cost += sT1Cost;
+    totalT2Cost += sT2Cost;
+    totalT3Cost += sT3Cost;
+    totalT4Cost += sT4Cost;
+    totalStandingCharge += sStandingCharge;
+    totalVat += sVat;
+
+    segments.push({
+      tariffRateId: tariff.id,
+      tariffName: tariff.name,
+      periodStart,
+      periodEnd,
+      days,
+      tariff1Usage: sT1Usage,
+      tariff2Usage: sT2Usage,
+      ...(tariff.tariff3Enabled && { tariff3Usage: sT3Usage }),
+      ...(tariff.tariff4Enabled && { tariff4Usage: sT4Usage }),
+      tariff1Cost: sT1Cost,
+      tariff2Cost: sT2Cost,
+      ...(tariff.tariff3Enabled && { tariff3Cost: sT3Cost }),
+      ...(tariff.tariff4Enabled && { tariff4Cost: sT4Cost }),
+      standingCharge: sStandingCharge,
+      vatRate: tariff.vatRate,
+      vat: sVat,
+      tariff1RatePerKwh: tariff.tariff1RatePerKwh,
+      tariff2RatePerKwh: tariff.tariff2RatePerKwh,
+      ...(tariff.tariff3Enabled && { tariff3RatePerKwh: tariff.tariff3RatePerKwh }),
+      ...(tariff.tariff4Enabled && { tariff4RatePerKwh: tariff.tariff4RatePerKwh }),
+      standingChargePerDay: tariff.standingChargePerDay,
+      tariff1Label: tariff.tariff1Label,
+      tariff2Label: tariff.tariff2Label,
+      ...(tariff.tariff3Enabled && { tariff3Label: tariff.tariff3Label }),
+      ...(tariff.tariff4Enabled && { tariff4Label: tariff.tariff4Label }),
+    });
+  }
+
+  if (segments.length === 0) return { error: "No billable period between the selected readings" };
+
+  const subtotal = totalT1Cost + totalT2Cost + totalT3Cost + totalT4Cost + totalStandingCharge;
+  const hasT3 = segments.some(s => s.tariff3Usage !== undefined);
+  const hasT4 = segments.some(s => s.tariff4Usage !== undefined);
+
+  return {
+    segments,
+    tariff1Usage: totalT1Usage,
+    tariff2Usage: totalT2Usage,
+    ...(hasT3 && { tariff3Usage: totalT3Usage, tariff3Cost: totalT3Cost }),
+    ...(hasT4 && { tariff4Usage: totalT4Usage, tariff4Cost: totalT4Cost }),
+    tariff1Cost: totalT1Cost,
+    tariff2Cost: totalT2Cost,
+    standingCharge: totalStandingCharge,
+    billingDays: segments.reduce((n, s) => n + s.days, 0),
+    subtotal,
+    vat: totalVat,
+    total: subtotal + totalVat,
+  };
+}
+

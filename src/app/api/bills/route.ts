@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, updateData, generateBillId, saveBillPDFToFile } from "@/lib/db";
-import { calculateBillCharges } from "@/lib/billing";
+import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "@/lib/db";
 import { generateBillPDF } from "@/lib/pdf-generator";
 import { parseBody, generateBillSchema, idListSchema } from "@/lib/validation";
 import type { Bill } from "@/lib/types";
@@ -56,14 +55,37 @@ export async function POST(req: NextRequest) {
   const customer = data.customers.find((c) => c.id === body.customerId);
   if (!customer) return NextResponse.json({ error: "Customer not found" }, { status: 404 });
 
-  const tariff = data.tariffRates.find((t) => t.id === body.tariffRateId);
-  if (!tariff) return NextResponse.json({ error: "Tariff not found" }, { status: 404 });
+  // The bill uses the customer's scheduled tariff(s); the requested one must still exist.
+  if (!data.tariffRates.some((t) => t.id === body.tariffRateId)) {
+    return NextResponse.json({ error: "Tariff not found" }, { status: 404 });
+  }
 
   const openingReading = data.meterReadings.find((r) => r.id === body.openingReadingId);
   if (!openingReading) return NextResponse.json({ error: "Opening reading not found" }, { status: 404 });
 
   const closingReading = data.meterReadings.find((r) => r.id === body.closingReadingId);
   if (!closingReading) return NextResponse.json({ error: "Closing reading not found" }, { status: 404 });
+
+  // Split the bill on scheduled tariff changes, unless the operator picked a
+  // different tariff than the scheduled one, which then applies to the whole period.
+  const scheduledTariffId = getActiveTariffId(body.customerId, body.billingPeriodStart, data);
+  const segResult = calculateSegmentedBill(
+    body.customerId, body.meterId,
+    body.billingPeriodStart, body.billingPeriodEnd,
+    openingReading, closingReading, data,
+    body.tariffRateId !== scheduledTariffId ? body.tariffRateId : undefined,
+  );
+  if ("error" in segResult) {
+    return NextResponse.json({ error: segResult.error }, { status: 400 });
+  }
+
+  const { segments, tariff1Usage, tariff2Usage, tariff3Usage, tariff4Usage,
+          tariff1Cost, tariff2Cost, tariff3Cost, tariff4Cost,
+          standingCharge, subtotal, vat, total } = segResult;
+
+  // calculateSegmentedBill guarantees at least one segment when no error
+  const tariff = segments[0]!.tariffRateId ? data.tariffRates.find((t) => t.id === segments[0]!.tariffRateId) : undefined;
+  if (!tariff) return NextResponse.json({ error: "No tariff plan found for this period" }, { status: 400 });
 
   const meter = body.meterId ? data.meters.find(m => m.id === body.meterId) : undefined;
   if (body.meterId && !meter) return NextResponse.json({ error: "Meter not found" }, { status: 404 });
@@ -80,32 +102,28 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Closing reading is older than the opening reading" }, { status: 400 });
   }
 
-  const charges = calculateBillCharges(
-    tariff, openingReading, closingReading, body.billingPeriodStart, body.billingPeriodEnd,
-  );
   const generatedAt = new Date();
 
   const bill: Bill = {
     id: generateBillId(customer.accountNumber, meter?.serialNumber, generatedAt, data.bills.map(b => b.id)),
     customerId: body.customerId,
     ...(body.meterId && { meterId: body.meterId }),
-    tariffRateId: body.tariffRateId,
+    tariffRateId: segments[0]!.tariffRateId || body.tariffRateId,
     billingPeriodStart: body.billingPeriodStart,
     billingPeriodEnd: body.billingPeriodEnd,
     openingReadingId: body.openingReadingId,
     closingReadingId: body.closingReadingId,
-    tariff1Usage: charges.tariff1Usage,
-    tariff2Usage: charges.tariff2Usage,
-    ...(charges.tariff3Usage !== undefined && { tariff3Usage: charges.tariff3Usage, tariff3Cost: charges.tariff3Cost }),
-    ...(charges.tariff4Usage !== undefined && { tariff4Usage: charges.tariff4Usage, tariff4Cost: charges.tariff4Cost }),
-    tariff1Cost: charges.tariff1Cost,
-    tariff2Cost: charges.tariff2Cost,
-    standingCharge: charges.standingCharge,
-    subtotal: charges.subtotal,
-    vat: charges.vat,
-    total: charges.total,
+    tariff1Usage, tariff2Usage,
+    ...(segResult.tariff3Usage !== undefined ? { tariff3Usage, tariff3Cost } : {}),
+    ...(segResult.tariff4Usage !== undefined ? { tariff4Usage, tariff4Cost } : {}),
+    tariff1Cost, tariff2Cost,
+    standingCharge,
+    subtotal,
+    vat,
+    total,
     status: "draft",
     generatedAt: generatedAt.toISOString(),
+    ...(segments.length > 1 ? { segments } : {}),
   };
 
   const openingDate = openingReading.readingDate;

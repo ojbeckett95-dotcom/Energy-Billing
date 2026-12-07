@@ -168,6 +168,98 @@ describe("POST /api/bills", () => {
     expect(bill.tariff3Cost).toBe(0);
   });
 
+  it("splits the bill into segments when the tariff plan changes mid-period", async () => {
+    const night: TariffRate = { ...tariff, id: "t2", name: "Economy", tariff1RatePerKwh: 0.4, tariff2RatePerKwh: 0.2, standingChargePerDay: 1 };
+    seed({
+      tariffRates: [tariff, night],
+      customerTariffSchedules: [
+        { id: "s1", customerId: "c1", tariffRateId: "t1", effectiveFrom: "2025-01-01" },
+        { id: "s2", customerId: "c1", tariffRateId: "t2", effectiveFrom: "2025-02-15" },
+      ],
+    });
+    const res = await POST(postRequest(validBody));
+    expect(res.status).toBe(201);
+    const bill = (await res.json()) as Bill;
+    expect(bill.segments?.map(s => [s.tariffRateId, s.periodStart, s.periodEnd, s.tariff1Usage, s.tariff2Usage])).toEqual([
+      ["t1", "2025-02-01", "2025-02-15", 50, 20],
+      ["t2", "2025-02-15", "2025-03-01", 50, 10],
+    ]);
+    expect(bill.tariff1Usage).toBe(100);
+    expect(bill.tariff1Cost).toBeCloseTo(35);
+    expect(bill.standingCharge).toBeCloseTo(21);
+    expect(bill.subtotal).toBeCloseTo(60);
+    expect(bill.total).toBeCloseTo(63);
+  });
+
+  const economy: TariffRate = { ...tariff, id: "t2", name: "Economy", tariff1RatePerKwh: 0.4, tariff2RatePerKwh: 0.2, standingChargePerDay: 1, vatRate: 20 };
+
+  it("applies each segment's own VAT rate", async () => {
+    seed({
+      tariffRates: [tariff, economy],
+      customerTariffSchedules: [
+        { id: "s1", customerId: "c1", tariffRateId: "t1", effectiveFrom: "2025-01-01" },
+        { id: "s2", customerId: "c1", tariffRateId: "t2", effectiveFrom: "2025-02-15" },
+      ],
+    });
+    const bill = (await (await POST(postRequest(validBody))).json()) as Bill;
+    expect(bill.segments?.map(s => s.vatRate)).toEqual([5, 20]);
+    expect(bill.vat).toBeCloseTo(1.2 + 7.2);
+    expect(bill.total).toBeCloseTo(60 + 8.4);
+  });
+
+  it("keeps standing charges for a segment with no new reading", async () => {
+    seed({
+      tariffRates: [tariff, economy],
+      customerTariffSchedules: [
+        { id: "s1", customerId: "c1", tariffRateId: "t1", effectiveFrom: "2025-01-01" },
+        { id: "s2", customerId: "c1", tariffRateId: "t2", effectiveFrom: "2025-02-05" },
+        { id: "s3", customerId: "c1", tariffRateId: "t1", effectiveFrom: "2025-02-10" },
+      ],
+    });
+    const bill = (await (await POST(postRequest(validBody))).json()) as Bill;
+    expect(bill.segments?.map(s => [s.tariffRateId, s.days, s.tariff1Usage])).toEqual([
+      ["t1", 4, 50], ["t2", 5, 0], ["t1", 19, 50],
+    ]);
+    expect(bill.standingCharge).toBeCloseTo(4 * 0.5 + 5 * 1 + 19 * 0.5);
+  });
+
+  it("never uses readings after the closing reading as a boundary", async () => {
+    seed({
+      tariffRates: [tariff, economy],
+      customerTariffSchedules: [
+        { id: "s1", customerId: "c1", tariffRateId: "t1", effectiveFrom: "2025-01-01" },
+        { id: "s2", customerId: "c1", tariffRateId: "t2", effectiveFrom: "2025-02-20" },
+      ],
+    });
+    const bill = (await (await POST(postRequest({ ...validBody, billingPeriodEnd: "2025-02-25", closingReadingId: "r2" }))).json()) as Bill;
+    expect(bill.tariff1Usage).toBe(50);
+  });
+
+  it("bills the whole period at an explicitly chosen tariff", async () => {
+    seed({
+      tariffRates: [tariff, economy],
+      customerTariffSchedules: [{ id: "s1", customerId: "c1", tariffRateId: "t1", effectiveFrom: "2025-01-01" }],
+    });
+    const bill = (await (await POST(postRequest({ ...validBody, tariffRateId: "t2" }))).json()) as Bill;
+    expect(bill.tariffRateId).toBe("t2");
+    expect(bill.tariff1Cost).toBeCloseTo(100 * 0.4);
+    expect(bill.segments).toBeUndefined();
+  });
+
+  it("bills two readings taken on the same day", async () => {
+    seed({
+      meterReadings: [
+        reading("r1", "2025-02-01T08:00:00.000Z", { tariff1Kwh: 100, tariff2Kwh: 50 }),
+        reading("r2", "2025-02-01T18:00:00.000Z", { tariff1Kwh: 120, tariff2Kwh: 55 }),
+      ],
+    });
+    const res = await POST(postRequest({ ...validBody, billingPeriodEnd: "2025-02-01", closingReadingId: "r2" }));
+    expect(res.status).toBe(201);
+    const bill = (await res.json()) as Bill;
+    expect(bill.tariff1Usage).toBe(20);
+    expect(bill.standingCharge).toBeCloseTo(0.5);
+  });
+
   it("stores the PDF as base64 when no storage path is configured", async () => {
     const bill = (await (await POST(postRequest(validBody))).json()) as Bill;
     expect(bill.pdfBase64).toBe(Buffer.from([37, 80, 68, 70]).toString("base64"));

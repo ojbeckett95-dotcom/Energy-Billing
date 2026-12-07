@@ -1,31 +1,41 @@
 // Background scheduler: auto meter readings + auto billing
 // Run with: bun run scheduler.ts
 
-import { readData, updateData, generateBillId, generateId, getActiveTariffId, saveBillPDFToFile } from "./src/lib/db";
-import { calculateBillCharges } from "./src/lib/billing";
-import { readMeterTCP } from "./src/lib/modbus";
+import { readData, updateData, generateBillId, generateId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "./src/lib/db";
+import { readMeterTCP, writeTimeTCP, writeNightRateTCP } from "./src/lib/modbus";
+import { applyMeterOffsets, hasOffsets } from "./src/lib/meter-offsets";
 import { generateBillPDF } from "./src/lib/pdf-generator";
 import { sendBillEmail, sendBillEmailFailureNotification } from "./src/lib/email";
-import type { Bill, MeterReading, Customer, SchedulerSettings } from "./src/lib/types";
+import type { Bill, MeterReading, Customer, SchedulerSettings, TariffRate, AppData, Meter } from "./src/lib/types";
 
 const CHECK_INTERVAL_MS = 60_000; // check every minute
+let lastTimeSyncHour = -1; // tracks last hour we sent time to meters
+let lastReadingDate = "";  // YYYY-MM-DD — tracks date change so we force a midnight reading
 
 async function runAutoReadings() {
   const data = readData();
   if (!data.schedulerSettings.autoReadingsEnabled) return;
 
   const now = new Date();
-  const lastRun = data.schedulerSettings.lastAutoReadAt
-    ? new Date(data.schedulerSettings.lastAutoReadAt)
-    : null;
-  const intervalMs = data.schedulerSettings.autoReadingIntervalMinutes * 60_000;
+  const todayDateStr = now.toISOString().substring(0, 10);
 
-  if (lastRun && now.getTime() - lastRun.getTime() < intervalMs) return;
+  // Force a reading when the date has changed (midnight boundary) to capture
+  // the meter state at the tariff-change boundary.
+  const isDateChange = lastReadingDate !== "" && lastReadingDate !== todayDateStr;
+
+  if (!isDateChange) {
+    const lastRun = data.schedulerSettings.lastAutoReadAt
+      ? new Date(data.schedulerSettings.lastAutoReadAt)
+      : null;
+    const intervalMs = data.schedulerSettings.autoReadingIntervalMinutes * 60_000;
+    if (lastRun && now.getTime() - lastRun.getTime() < intervalMs) return;
+  }
 
   const meters = data.meters;
   console.log(`[scheduler] Auto-readings: polling ${meters.length} meter(s)...`);
 
   let ok = 0;
+  const failures: Array<{ meterId: string; meterName: string; error: string }> = [];
   for (const meter of meters) {
     if (!meter.customerId) {
       console.warn(`[scheduler]   skip ${meter.name}${meter.serialNumber ? ` (${meter.serialNumber})` : ""}: no customer assigned`);
@@ -43,33 +53,136 @@ async function runAutoReadings() {
         meter.dataType,
         meter.meterT3Register,
         meter.meterT4Register,
+        meter.registerUnit,
       );
 
       if (result.success && result.tariff1Kwh !== undefined && result.tariff2Kwh !== undefined) {
+        // Use the latest saved offsets in case the meter was edited while polling
+        const currentMeter = readData().meters.find((m) => m.id === meter.id) ?? meter;
+        const values = applyMeterOffsets({
+          tariff1Kwh: result.tariff1Kwh,
+          tariff2Kwh: result.tariff2Kwh,
+          ...(result.tariff3Kwh !== undefined && { tariff3Kwh: result.tariff3Kwh }),
+          ...(result.tariff4Kwh !== undefined && { tariff4Kwh: result.tariff4Kwh }),
+        }, currentMeter);
         const reading: MeterReading = {
           id: generateId(),
           customerId: meter.customerId,
           meterId: meter.id,
           readingDate: new Date().toISOString(),
-          tariff1Kwh: result.tariff1Kwh,
-          tariff2Kwh: result.tariff2Kwh,
-          ...(result.tariff3Kwh !== undefined && { tariff3Kwh: result.tariff3Kwh }),
-          ...(result.tariff4Kwh !== undefined && { tariff4Kwh: result.tariff4Kwh }),
+          ...values,
           readMethod: "modbus",
         };
-        updateData((fresh) => { fresh.meterReadings.push(reading); });
+        updateData((d) => { d.meterReadings.push(reading); });
         ok++;
-        console.log(`[scheduler]   ✓ ${meter.name}: T1=${result.tariff1Kwh} T2=${result.tariff2Kwh} kWh`);
+        console.log(`[scheduler]   ✓ ${meter.name}: T1=${reading.tariff1Kwh} T2=${reading.tariff2Kwh} kWh${hasOffsets(currentMeter) ? ` (raw T1=${result.tariff1Kwh} T2=${result.tariff2Kwh}, offsets applied)` : ""}`);
       } else {
-        console.warn(`[scheduler]   ✗ ${meter.name}: ${result.error}`);
+        const error = result.error ?? "Unknown error";
+        failures.push({ meterId: meter.id, meterName: meter.name, error });
+        console.warn(`[scheduler]   ✗ ${meter.name}: ${error}`);
       }
     } catch (err) {
+      const error = err instanceof Error ? err.message : "Unknown error";
+      failures.push({ meterId: meter.id, meterName: meter.name, error });
       console.error(`[scheduler]   error reading ${meter.name}:`, err);
     }
   }
 
-  updateData((fresh) => { fresh.schedulerSettings.lastAutoReadAt = new Date().toISOString(); });
+  updateData((updated) => {
+    updated.schedulerSettings.lastAutoReadAt = new Date().toISOString();
+    const timestamp = new Date().toISOString();
+    // Keep only the last 50 failures to prevent unbounded growth
+    updated.meterReadingFailures = [
+      ...(updated.meterReadingFailures ?? []),
+      ...failures.map((f) => ({ ...f, timestamp })),
+    ].slice(-50);
+  });
+  lastReadingDate = todayDateStr;
   console.log(`[scheduler] Auto-readings done: ${ok}/${meters.length} succeeded`);
+}
+
+async function runTimeSync() {
+  const now = new Date();
+  const hour = now.getHours();
+  const minute = now.getMinutes();
+
+  // Only run at the top of each hour, once per hour
+  if (minute !== 0 || hour === lastTimeSyncHour) return;
+
+  const data = readData();
+  const meters = data.meters.filter(m => m.hourRegister !== undefined || m.minuteRegister !== undefined);
+
+  if (meters.length === 0) return;
+
+  console.log(`[scheduler] Time sync: sending time to ${meters.length} meter(s)...`);
+  let ok = 0;
+  for (const meter of meters) {
+    try {
+      const result = await writeTimeTCP(
+        meter.meterIp,
+        meter.meterPort || 502,
+        meter.meterUnitId || 1,
+        meter.hourRegister,
+        meter.minuteRegister,
+      );
+      if (result.success) {
+        ok++;
+      } else {
+        console.warn(`[scheduler]   ✗ ${meter.name}: ${result.error}`);
+      }
+    } catch (err) {
+      console.error(`[scheduler]   error syncing time to ${meter.name}:`, err);
+    }
+  }
+  lastTimeSyncHour = hour;
+  console.log(`[scheduler] Time sync done: ${ok}/${meters.length} succeeded`);
+}
+
+async function runNightRateSync() {
+  const now = new Date();
+  const hour = now.getHours();
+  const minute = now.getMinutes();
+
+  // Only run at the top of each hour
+  if (minute !== 0) return;
+
+  const data = readData();
+  const meters = data.meters.filter(m =>
+    m.nightRateStartHourRegister !== undefined ||
+    m.nightRateStartMinuteRegister !== undefined ||
+    m.nightRateEndHourRegister !== undefined ||
+    m.nightRateEndMinuteRegister !== undefined
+  );
+
+  if (meters.length === 0) return;
+
+  console.log(`[scheduler] Night rate sync: sending config to ${meters.length} meter(s)...`);
+  let ok = 0;
+  for (const meter of meters) {
+    try {
+      const result = await writeNightRateTCP(
+        meter.meterIp,
+        meter.meterPort || 502,
+        meter.meterUnitId || 1,
+        meter.nightRateStartHour,
+        meter.nightRateStartMinute,
+        meter.nightRateEndHour,
+        meter.nightRateEndMinute,
+        meter.nightRateStartHourRegister,
+        meter.nightRateStartMinuteRegister,
+        meter.nightRateEndHourRegister,
+        meter.nightRateEndMinuteRegister,
+      );
+      if (result.success) {
+        ok++;
+      } else {
+        console.warn(`[scheduler]   ✗ ${meter.name}: ${result.error}`);
+      }
+    } catch (err) {
+      console.error(`[scheduler]   error syncing night rate to ${meter.name}:`, err);
+    }
+  }
+  console.log(`[scheduler] Night rate sync done: ${ok}/${meters.length} succeeded`);
 }
 
 // Determine whether a customer should be auto-billed right now.
@@ -177,105 +290,90 @@ async function runAutoBilling() {
           billingPeriodEnd = closingReading.readingDate.substring(0, 10);
         }
 
-        const activeTariffId = getActiveTariffId(customer.id, billingPeriodStart, data);
-        const tariff = activeTariffId ? tariffRates.find(t => t.id === activeTariffId) : undefined;
+        // Use segmented billing to handle tariff changes within the period
+        // (skip segmentation when standing-charge-only since there's no usage)
+        if (openingReading.id === closingReading.id) {
+          // Standing charge only — use the tariff active at period start
+          const activeTariffId = getActiveTariffId(customer.id, billingPeriodStart, data);
+          const tariff = activeTariffId ? tariffRates.find(t => t.id === activeTariffId) : undefined;
+          if (!tariff) {
+            console.warn(`[scheduler]   skip ${customer.name}/${meter.name}: no tariff plan assigned`);
+            continue;
+          }
+          const billingDays = Math.ceil(
+            (new Date(billingPeriodEnd).getTime() - new Date(billingPeriodStart).getTime()) /
+              (1000 * 60 * 60 * 24),
+          );
+          const standingCharge = billingDays * tariff.standingChargePerDay;
+          const subtotal = standingCharge;
+          const vat = subtotal * (tariff.vatRate / 100);
+          const total = subtotal + vat;
 
-        if (!tariff) {
-          console.warn(`[scheduler]   skip ${customer.name}/${meter.name}: no tariff plan assigned`);
+          const bill: Bill = {
+            id: generateBillId(customer.accountNumber, meter.serialNumber, new Date()),
+            customerId: customer.id, meterId: meter.id, tariffRateId: tariff.id,
+            billingPeriodStart, billingPeriodEnd,
+            openingReadingId: openingReading.id, closingReadingId: closingReading.id,
+            tariff1Usage: 0, tariff2Usage: 0, tariff1Cost: 0, tariff2Cost: 0,
+            standingCharge, subtotal, vat, total,
+            status: "draft", generatedAt: new Date().toISOString(),
+          };
+
+          await finalizeBill(bill, customer, tariff, meter, meterReadingsForBilling, openingReading, closingReading, data, todayStr);
+          ok++;
           continue;
         }
 
-        const charges = calculateBillCharges(
-          tariff, openingReading, closingReading, billingPeriodStart, billingPeriodEnd,
+        const segResult = calculateSegmentedBill(
+          customer.id,
+          meter.id,
+          billingPeriodStart,
+          billingPeriodEnd,
+          openingReading,
+          closingReading,
+          data,
         );
-        const total = charges.total;
+
+        if ("error" in segResult) {
+          console.warn(`[scheduler]   skip ${customer.name}/${meter.name}: ${segResult.error}`);
+          continue;
+        }
+
+        const { segments, tariff1Usage, tariff2Usage, tariff3Usage, tariff4Usage,
+                tariff1Cost, tariff2Cost, tariff3Cost, tariff4Cost,
+                standingCharge, subtotal, vat, total } = segResult;
+
+        const activeTariffId = segments[0]?.tariffRateId ?? "";
+        const tariff = tariffRates.find(t => t.id === activeTariffId);
 
         const generatedAt = new Date();
         const bill: Bill = {
           id: generateBillId(customer.accountNumber, meter.serialNumber, generatedAt),
           customerId: customer.id,
           meterId: meter.id,
-          tariffRateId: tariff.id,
+          tariffRateId: activeTariffId,
           billingPeriodStart,
           billingPeriodEnd,
           openingReadingId: openingReading.id,
           closingReadingId: closingReading.id,
-          tariff1Usage: charges.tariff1Usage,
-          tariff2Usage: charges.tariff2Usage,
-          ...(charges.tariff3Usage !== undefined && { tariff3Usage: charges.tariff3Usage, tariff3Cost: charges.tariff3Cost }),
-          ...(charges.tariff4Usage !== undefined && { tariff4Usage: charges.tariff4Usage, tariff4Cost: charges.tariff4Cost }),
-          tariff1Cost: charges.tariff1Cost,
-          tariff2Cost: charges.tariff2Cost,
-          standingCharge: charges.standingCharge,
-          subtotal: charges.subtotal,
-          vat: charges.vat,
-          total: charges.total,
+          tariff1Usage,
+          tariff2Usage,
+          ...(segResult.tariff3Usage !== undefined ? { tariff3Usage, tariff3Cost } : {}),
+          ...(segResult.tariff4Usage !== undefined ? { tariff4Usage, tariff4Cost } : {}),
+          tariff1Cost,
+          tariff2Cost,
+          standingCharge,
+          subtotal,
+          vat,
+          total,
           status: "draft",
           generatedAt: generatedAt.toISOString(),
+          // Attach segments when more than one (single-segment uses legacy flat fields)
+          ...(segments.length > 1 ? { segments } : {}),
         };
 
-        // Claim the bill ID and save it before the PDF/email work, so neither can lose it.
-        updateData((fresh) => {
-          bill.id = generateBillId(customer.accountNumber, meter.serialNumber, generatedAt, fresh.bills.map(b => b.id));
-          fresh.bills.push(bill);
-          fresh.meterReadings = fresh.meterReadings.map(r => {
-            if (r.meterId !== meter.id) return r;
-            if (r.readingDate < openingReading.readingDate || r.readingDate > closingReading.readingDate) return r;
-            return { ...r, billedInBillId: bill.id };
-          });
-          const custIdx = fresh.customers.findIndex(c => c.id === customer.id);
-          if (custIdx >= 0) {
-            fresh.customers[custIdx] = { ...fresh.customers[custIdx], lastAutoBilledAt: todayStr };
-          }
-        });
+        await finalizeBill(bill, customer, tariff, meter, meterReadingsForBilling, openingReading, closingReading, data, todayStr);
         ok++;
-
-        // Generate PDF
-        try {
-          const pdfBytes = await generateBillPDF(
-            bill, customer, tariff, data.branding, openingReading, closingReading, meter,
-          );
-          const storagePath = data.schedulerSettings.pdfStoragePath;
-          if (storagePath) {
-            bill.pdfFilePath = saveBillPDFToFile(bill.id, pdfBytes, storagePath);
-          } else {
-            bill.pdfBase64 = Buffer.from(pdfBytes).toString("base64");
-          }
-          updateData((fresh) => {
-            const idx = fresh.bills.findIndex(b => b.id === bill.id);
-            if (idx >= 0) fresh.bills[idx] = bill;
-          });
-        } catch (err) {
-          console.error(`[scheduler]   PDF error for ${customer.name}/${meter.name}:`, err);
-        }
-
-        // Send email (after saving — a hang or failure here won't lose the bill)
-        const hasPdf = bill.pdfBase64 || bill.pdfFilePath;
-        if (data.schedulerSettings.autoBillingSendEmail && customer.email && hasPdf) {
-          const pdfBytes = bill.pdfFilePath
-            ? (await import("fs")).readFileSync(bill.pdfFilePath)
-            : Buffer.from(bill.pdfBase64!, "base64");
-          const emailResult = await sendBillEmail(
-            bill, customer, data.branding, data.emailSettings, pdfBytes, meter,
-          );
-          updateData((billUpdate) => {
-            const billIdx = billUpdate.bills.findIndex(b => b.id === bill.id);
-            if (billIdx < 0) return;
-            if (emailResult.success) {
-              billUpdate.bills[billIdx] = { ...billUpdate.bills[billIdx], status: "sent", sentAt: new Date().toISOString() };
-            } else {
-              billUpdate.bills[billIdx] = { ...billUpdate.bills[billIdx], emailError: emailResult.error ?? "Unknown email error" };
-            }
-          });
-          if (emailResult.success) {
-            console.log(`[scheduler]   ✓ ${customer.name}/${meter.name}: £${total.toFixed(2)} — emailed`);
-          } else {
-            console.warn(`[scheduler]   ✓ ${customer.name}/${meter.name}: £${total.toFixed(2)} — email failed: ${emailResult.error}`);
-            await sendBillEmailFailureNotification(customer, bill, emailResult.error ?? "Unknown", data.emailSettings, data.branding);
-          }
-        } else if (!data.schedulerSettings.autoBillingSendEmail || !customer.email || !hasPdf) {
-          console.log(`[scheduler]   ✓ ${customer.name}/${meter.name}: £${total.toFixed(2)} — saved as draft`);
-        }
       } catch (err) {
         console.error(`[scheduler]   error for ${customer.name}/${meter.name}:`, err);
       }
@@ -285,6 +383,80 @@ async function runAutoBilling() {
   // Update global lastAutoBillingAt for info only
   updateData((fresh) => { fresh.schedulerSettings.lastAutoBillingAt = todayStr; });
   console.log(`[scheduler] Auto-billing done: ${ok} bill(s) generated`);
+}
+
+/** Shared helper: generate PDF, persist bill, mark readings billed, and optionally email. */
+async function finalizeBill(
+  bill: Bill,
+  customer: Customer,
+  tariff: TariffRate | undefined,
+  meter: Meter,
+  _meterReadings: MeterReading[],
+  openingReading: MeterReading,
+  closingReading: MeterReading,
+  data: AppData,
+  todayStr: string,
+) {
+  // Claim the bill ID and save it before the PDF/email work, so neither can lose it.
+  updateData((fresh) => {
+    bill.id = generateBillId(customer.accountNumber, meter.serialNumber, new Date(bill.generatedAt), fresh.bills.map(b => b.id));
+    fresh.bills.push(bill);
+    fresh.meterReadings = fresh.meterReadings.map(r => {
+      if (r.meterId !== meter.id) return r;
+      if (r.readingDate < openingReading.readingDate || r.readingDate > closingReading.readingDate) return r;
+      return { ...r, billedInBillId: bill.id };
+    });
+    const custIdx = fresh.customers.findIndex(c => c.id === customer.id);
+    if (custIdx >= 0) {
+      fresh.customers[custIdx] = { ...fresh.customers[custIdx], lastAutoBilledAt: todayStr };
+    }
+  });
+
+  if (tariff) {
+    try {
+      const pdfBytes = await generateBillPDF(
+        bill, customer, tariff, data.branding, openingReading, closingReading, meter,
+      );
+      const storagePath = data.schedulerSettings.pdfStoragePath;
+      if (storagePath) {
+        bill.pdfFilePath = saveBillPDFToFile(bill.id, pdfBytes, storagePath);
+      } else {
+        bill.pdfBase64 = Buffer.from(pdfBytes).toString("base64");
+      }
+      updateData((fresh) => {
+        const idx = fresh.bills.findIndex(b => b.id === bill.id);
+        if (idx >= 0) fresh.bills[idx] = bill;
+      });
+    } catch (err) {
+      console.error(`[scheduler]   PDF error for ${customer.name}/${meter.name}:`, err);
+    }
+  }
+
+  // Send email (after saving — a hang or failure here won't lose the bill)
+  const hasPdf = bill.pdfBase64 || bill.pdfFilePath;
+  if (data.schedulerSettings.autoBillingSendEmail && customer.email && hasPdf) {
+    const pdfBytes = bill.pdfFilePath
+      ? (await import("fs")).readFileSync(bill.pdfFilePath)
+      : Buffer.from(bill.pdfBase64!, "base64");
+    const emailResult = await sendBillEmail(
+      bill, customer, data.branding, data.emailSettings, pdfBytes, meter,
+    );
+    updateData((billUpdate) => {
+      const billIdx = billUpdate.bills.findIndex(b => b.id === bill.id);
+      if (billIdx < 0) return;
+      billUpdate.bills[billIdx] = emailResult.success
+        ? { ...billUpdate.bills[billIdx], status: "sent", sentAt: new Date().toISOString() }
+        : { ...billUpdate.bills[billIdx], emailError: emailResult.error ?? "Unknown email error" };
+    });
+    if (emailResult.success) {
+      console.log(`[scheduler]   ✓ ${customer.name}/${meter.name}: £${bill.total.toFixed(2)} — emailed`);
+    } else {
+      console.warn(`[scheduler]   ✓ ${customer.name}/${meter.name}: £${bill.total.toFixed(2)} — email failed: ${emailResult.error}`);
+      await sendBillEmailFailureNotification(customer, bill, emailResult.error ?? "Unknown", data.emailSettings, data.branding);
+    }
+  } else {
+    console.log(`[scheduler]   ✓ ${customer.name}/${meter.name}: £${bill.total.toFixed(2)} — saved as draft`);
+  }
 }
 
 function runAutoArchive() {
@@ -312,6 +484,8 @@ function runAutoArchive() {
 async function tick() {
   try {
     await runAutoReadings();
+    await runTimeSync();
+    await runNightRateSync();
     await runAutoBilling();
     runAutoArchive();
   } catch (err) {

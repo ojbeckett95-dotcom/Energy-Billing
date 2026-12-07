@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readData, writeData, updateData, generateId } from "@/lib/db";
-import { parseBody, readingSchema, readingsPatchSchema, idListSchema } from "@/lib/validation";
+import { parseBody, readingInputSchema, readingsPatchSchema, idListSchema } from "@/lib/validation";
 import type { MeterReading } from "@/lib/types";
+import { applyMeterOffsets } from "@/lib/meter-offsets";
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -49,9 +50,10 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const parsed = await parseBody(req, readingSchema);
+  // applyMeterOffset (default true): body tariff values are raw and the meter's offsets are added
+  const parsed = await parseBody(req, readingInputSchema);
   if (!parsed.ok) return parsed.response;
-  const body = parsed.data;
+  const { applyMeterOffset = true, ...body } = parsed.data;
 
   const data = readData();
   const meter = body.meterId ? data.meters.find((m) => m.id === body.meterId) : undefined;
@@ -67,7 +69,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Meter does not belong to this customer" }, { status: 400 });
   }
 
-  const reading: MeterReading = { ...body, customerId, id: generateId() };
+  // Offsets only apply to tariffs actually entered; a blank tariff 2 is stored as 0
+  const adjusted = applyMeterOffsets(body, applyMeterOffset ? meter : undefined);
+  const reading: MeterReading = { ...adjusted, tariff2Kwh: adjusted.tariff2Kwh ?? 0, customerId, id: generateId() };
   updateData((fresh) => { fresh.meterReadings.push(reading); });
   return NextResponse.json(reading, { status: 201 });
 }

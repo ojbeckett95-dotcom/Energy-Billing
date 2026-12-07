@@ -84,12 +84,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <LogOut className="w-4 h-4 flex-shrink-0" />
             <span>Sign Out</span>
           </button>
-          <p className="text-slate-600 text-xs px-3">Modbus TCP v1.1</p>
+          <p className="text-slate-600 text-xs px-3">Modbus TCP v{process.env.NEXT_PUBLIC_APP_VERSION}</p>
         </div>
       </aside>
 
       {/* Main content */}
-      <main className="flex-1 ml-60 min-h-screen">
+      <main className="flex-1 min-w-0 ml-60 min-h-screen">
         {children}
       </main>
     </div>
