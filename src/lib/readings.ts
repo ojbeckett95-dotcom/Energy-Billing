@@ -4,11 +4,18 @@ import { TARIFF_NUMBERS } from "./meter-offsets";
 const kwh = (r: Pick<MeterReading, "tariff1Kwh" | "tariff2Kwh" | "tariff3Kwh" | "tariff4Kwh">, n: number) =>
   r[`tariff${n}Kwh` as "tariff1Kwh"] as number | undefined;
 
+/** A reading's time in ms. Dates are compared as instants, not strings, because the reading
+ *  form sends local times without an offset ("2026-12-07T08:00") while the scheduler stores UTC. */
+function readingTime(r: MeterReading): number {
+  const t = Date.parse(r.readingDate);
+  return Number.isNaN(t) ? -Infinity : t;
+}
+
 /** The meter's most recent reading, by reading date. */
 export function latestReadingForMeter(readings: MeterReading[], meterId: string): MeterReading | undefined {
   let latest: MeterReading | undefined;
   for (const r of readings) {
-    if (r.meterId === meterId && (!latest || r.readingDate > latest.readingDate)) latest = r;
+    if (r.meterId === meterId && (!latest || readingTime(r) > readingTime(latest))) latest = r;
   }
   return latest;
 }
@@ -26,7 +33,7 @@ export function addAutoReading(readings: MeterReading[], reading: MeterReading):
     && latest.readMethod === "modbus"
     && !latest.billedInBillId
     && !latest.archived
-    && latest.readingDate <= reading.readingDate
+    && readingTime(latest) <= readingTime(reading)
     && sameTariffValues(latest, reading);
   if (!replaceable) return { readings: [...readings, reading], replaced: false };
   return { readings: [...readings.filter((r) => r.id !== latest.id), reading], replaced: true };

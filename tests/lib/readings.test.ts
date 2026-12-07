@@ -23,6 +23,14 @@ describe("latestReadingForMeter", () => {
     expect(latestReadingForMeter(rs, "m1")?.id).toBe("b");
     expect(latestReadingForMeter(rs, "m3")).toBeUndefined();
   });
+
+  it("compares dates as instants, not strings", () => {
+    const rs = [
+      reading("sched", "2026-12-07T12:00:00.000Z", 1, 1),
+      reading("manual", "2026-12-07T06:00:00-08:00", 2, 2, { readMethod: "manual" }),
+    ];
+    expect(latestReadingForMeter(rs, "m1")?.id).toBe("manual");
+  });
 });
 
 describe("addAutoReading", () => {
