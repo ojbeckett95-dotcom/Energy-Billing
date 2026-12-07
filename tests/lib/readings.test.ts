@@ -34,27 +34,28 @@ describe("latestReadingForMeter", () => {
 });
 
 describe("addAutoReading", () => {
+  const first = reading("first", "2026-12-07T09:00:00.000Z", 100, 50);
   const prev = reading("old", "2026-12-07T10:00:00.000Z", 100, 50);
 
   it("replaces the latest reading when the values are unchanged", () => {
     const next = reading("new", "2026-12-07T10:01:00.000Z", 100, 50);
-    const { readings, replaced } = addAutoReading([prev], next);
+    const { readings, replaced } = addAutoReading([first, prev], next);
     expect(replaced).toBe(true);
-    expect(readings).toEqual([next]);
+    expect(readings).toEqual([first, next]);
   });
 
   it("treats a missing T3/T4 as 0", () => {
     const next = reading("new", "2026-12-07T10:01:00.000Z", 100, 50, { tariff3Kwh: 0 });
-    expect(addAutoReading([prev], next).replaced).toBe(true);
+    expect(addAutoReading([first, prev], next).replaced).toBe(true);
     const changed = reading("new", "2026-12-07T10:01:00.000Z", 100, 50, { tariff3Kwh: 1 });
-    expect(addAutoReading([prev], changed).replaced).toBe(false);
+    expect(addAutoReading([first, prev], changed).replaced).toBe(false);
   });
 
   it("appends when any value changed", () => {
     const next = reading("new", "2026-12-07T10:01:00.000Z", 100.01, 50);
-    const { readings, replaced } = addAutoReading([prev], next);
+    const { readings, replaced } = addAutoReading([first, prev], next);
     expect(replaced).toBe(false);
-    expect(readings.map((r) => r.id)).toEqual(["old", "new"]);
+    expect(readings.map((r) => r.id)).toEqual(["first", "old", "new"]);
   });
 
   it.each([
@@ -64,20 +65,28 @@ describe("addAutoReading", () => {
   ])("never replaces a %s reading", (_label, extra) => {
     const kept = reading("old", "2026-12-07T10:00:00.000Z", 100, 50, extra);
     const next = reading("new", "2026-12-07T10:01:00.000Z", 100, 50);
-    expect(addAutoReading([kept], next).readings.map((r) => r.id)).toEqual(["old", "new"]);
+    expect(addAutoReading([first, kept], next).readings.map((r) => r.id)).toEqual(["first", "old", "new"]);
   });
 
   it("only compares with the same meter's latest reading", () => {
     const other = reading("other", "2026-12-07T10:00:30.000Z", 100, 50, { meterId: "m2" });
     const next = reading("new", "2026-12-07T10:01:00.000Z", 100, 50);
-    const { readings } = addAutoReading([prev, other], next);
-    expect(readings.map((r) => r.id)).toEqual(["other", "new"]);
+    const { readings } = addAutoReading([first, prev, other], next);
+    expect(readings.map((r) => r.id)).toEqual(["first", "other", "new"]);
+  });
+
+  it("keeps the meter's first reading, where the first bill starts", () => {
+    const next = reading("new", "2026-12-07T10:01:00.000Z", 100, 50);
+    const { readings, replaced } = addAutoReading([prev], next);
+    expect(replaced).toBe(false);
+    expect(readings.map((r) => r.id)).toEqual(["old", "new"]);
+    expect(addAutoReading(readings, reading("newer", "2026-12-07T10:02:00.000Z", 100, 50)).readings.map((r) => r.id)).toEqual(["old", "newer"]);
   });
 
   it("does not replace a reading dated after the new one", () => {
     const future = reading("future", "2026-12-08T00:00:00.000Z", 100, 50);
     const next = reading("new", "2026-12-07T10:01:00.000Z", 100, 50);
-    expect(addAutoReading([future], next).replaced).toBe(false);
+    expect(addAutoReading([first, future], next).replaced).toBe(false);
   });
 });
 
