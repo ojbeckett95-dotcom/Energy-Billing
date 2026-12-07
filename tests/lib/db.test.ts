@@ -316,6 +316,8 @@ describe("exportData / importData", () => {
     ["not an object", [1, 2]],
     ["missing customers", { meterReadings: [] }],
     ["a non-list field", { customers: [], meterReadings: [], bills: "nope" }],
+    ["a null entry", { customers: [null], meterReadings: [] }],
+    ["a bill without a total", { customers: [], meterReadings: [], bills: [{ id: "b1", customerId: "c1", status: "draft", generatedAt: "2026-01-01", billingPeriodEnd: "2026-01-01" }] }],
   ])("rejects a file that is %s and leaves the data alone", (_label, raw) => {
     readData();
     const before = fs.readFileSync(DATA_FILE, "utf-8");

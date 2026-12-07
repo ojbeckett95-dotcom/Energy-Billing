@@ -309,6 +309,12 @@ export function listBackups(): BackupInfo[] {
 
 const IMPORT_ARRAY_KEYS = ["customers", "meters", "tariffRates", "meterReadings", "bills", "customerTariffSchedules"] as const;
 
+/** Fields the pages and billing code read without checking, per list. */
+const IMPORT_REQUIRED_FIELDS: Partial<Record<(typeof IMPORT_ARRAY_KEYS)[number], Record<string, "string" | "number">>> = {
+  meterReadings: { customerId: "string", readingDate: "string", tariff1Kwh: "number" },
+  bills: { customerId: "string", status: "string", generatedAt: "string", billingPeriodEnd: "string", total: "number" },
+};
+
 /** The data file's contents for export, without the login password hash and session secret. */
 export function exportData(): Omit<AppData, "authSettings"> {
   const { authSettings: _, ...rest } = readData();
@@ -328,6 +334,13 @@ export function importData(raw: unknown): { counts: Record<string, number>; back
   }
   for (const key of IMPORT_ARRAY_KEYS) {
     if (parsed[key] !== undefined && !Array.isArray(parsed[key])) throw new Error(`"${key}" must be a list`);
+    const required = { id: "string", ...IMPORT_REQUIRED_FIELDS[key] };
+    ((parsed[key] ?? []) as unknown[]).forEach((item, i) => {
+      const entry = item as Record<string, unknown> | null;
+      const bad = !entry || typeof entry !== "object" || Array.isArray(entry)
+        || Object.entries(required).some(([field, type]) => typeof entry[field] !== type);
+      if (bad) throw new Error(`"${key}" entry ${i + 1} is missing required fields`);
+    });
   }
 
   ensureDataDir();
