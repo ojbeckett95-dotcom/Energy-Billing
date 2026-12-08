@@ -52,7 +52,8 @@ export const generateBillSchema = z.object({
 export const readingSchema = z.object({
   customerId: z.string().min(1).optional(),
   meterId: z.string().min(1).optional(),
-  readingDate: isoDateTime,
+  // Stored as UTC ISO so readings from the form (local time) and the scheduler sort together
+  readingDate: isoDateTime.transform(v => new Date(v).toISOString()),
   tariff1Kwh: kwh,
   tariff2Kwh: kwh,
   tariff3Kwh: kwh.optional(),
