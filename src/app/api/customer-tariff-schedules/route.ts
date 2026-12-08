@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, writeData, generateId } from "@/lib/db";
+import { readData, updateData, generateId } from "@/lib/db";
 import type { CustomerTariffSchedule } from "@/lib/types";
 
 export async function GET(req: NextRequest) {
@@ -13,9 +13,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const body = await req.json() as Omit<CustomerTariffSchedule, "id">;
-  const data = readData();
   const schedule: CustomerTariffSchedule = { ...body, id: generateId() };
-  data.customerTariffSchedules.push(schedule);
-  writeData(data);
+  updateData((data) => { data.customerTariffSchedules.push(schedule); });
   return NextResponse.json(schedule, { status: 201 });
 }

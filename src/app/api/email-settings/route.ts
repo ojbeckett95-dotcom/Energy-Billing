@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, writeData } from "@/lib/db";
+import { readData, updateData } from "@/lib/db";
 import { testSmtpConnection } from "@/lib/email";
 import type { EmailSettings } from "@/lib/types";
 
@@ -12,13 +12,11 @@ export async function GET() {
 
 export async function PUT(req: NextRequest) {
   const body = await req.json() as Partial<EmailSettings>;
-  const data = readData();
   // Don't overwrite password if masked value sent
   if (body.smtpPassword === "••••••••") {
     delete body.smtpPassword;
   }
-  data.emailSettings = { ...data.emailSettings, ...body };
-  writeData(data);
+  updateData((data) => { data.emailSettings = { ...data.emailSettings, ...body }; });
   return NextResponse.json({ success: true });
 }
 
