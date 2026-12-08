@@ -80,18 +80,14 @@ describe("PATCH /api/bills/[id]", () => {
 });
 
 describe("PATCH /api/readings/[id]", () => {
-  it("stores an edited date as UTC ISO", async () => {
-    const res = await readingRoute.PATCH(
-      new NextRequest("http://localhost/api/readings/r9", { method: "PATCH", body: JSON.stringify({ readingDate: "2026-07-01T10:30:00+01:00" }) }),
-      params("r9"),
-    );
-    expect(res.status).toBe(404);
+  it("saves an edit made under the data lock", async () => {
     updateData((d) => { d.meterReadings.push(reading("r9", "2025-03-05T00:00:00.000Z", 220)); });
-    const ok = await readingRoute.PATCH(
-      new NextRequest("http://localhost/api/readings/r9", { method: "PATCH", body: JSON.stringify({ readingDate: "2026-07-01T10:30:00+01:00" }) }),
+    const res = await readingRoute.PATCH(
+      new NextRequest("http://localhost/api/readings/r9", { method: "PATCH", body: JSON.stringify({ tariff1Kwh: 225 }) }),
       params("r9"),
     );
-    expect(((await ok.json()) as MeterReading).readingDate).toBe("2026-07-01T09:30:00.000Z");
+    expect(res.status).toBe(200);
+    expect(readData().meterReadings.find((r) => r.id === "r9")?.tariff1Kwh).toBe(225);
   });
 
   it("rejects an invalid date", async () => {

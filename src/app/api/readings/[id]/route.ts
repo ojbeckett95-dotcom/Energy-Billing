@@ -15,8 +15,6 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (body.readingDate !== undefined && Number.isNaN(Date.parse(body.readingDate))) {
     return NextResponse.json({ error: "readingDate: expected an ISO date" }, { status: 400 });
   }
-  const readingDate = body.readingDate !== undefined ? new Date(body.readingDate).toISOString() : undefined;
-
   const result = updateData((data): { status: number; error: string } | MeterReading => {
     const idx = data.meterReadings.findIndex((r) => r.id === id);
     if (idx === -1) return { status: 404, error: "Not found" };
@@ -26,7 +24,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     }
     data.meterReadings[idx] = {
       ...reading,
-      ...(readingDate !== undefined && { readingDate }),
+      ...(body.readingDate !== undefined && { readingDate: body.readingDate }),
       ...(body.tariff1Kwh !== undefined && { tariff1Kwh: body.tariff1Kwh }),
       ...(body.tariff2Kwh !== undefined && { tariff2Kwh: body.tariff2Kwh }),
       ...(body.tariff3Kwh !== undefined && { tariff3Kwh: body.tariff3Kwh }),

@@ -128,7 +128,7 @@ export default function ReadingsPage() {
         body: JSON.stringify({
           customerId: form.customerId,
           meterId: form.meterId || undefined,
-          readingDate: new Date(form.readingDate).toISOString(),
+          readingDate: form.readingDate,
           tariff1Kwh: parseFloat(form.tariff1Kwh),
           ...(form.tariff2Kwh !== "" && { tariff2Kwh: parseFloat(form.tariff2Kwh) }),
           ...(form.tariff3Kwh !== "" && { tariff3Kwh: parseFloat(form.tariff3Kwh) }),
@@ -173,7 +173,7 @@ export default function ReadingsPage() {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          readingDate: new Date(editForm.readingDate).toISOString(),
+          readingDate: editForm.readingDate,
           tariff1Kwh: parseFloat(editForm.tariff1Kwh),
           tariff2Kwh: editForm.tariff2Kwh !== "" ? parseFloat(editForm.tariff2Kwh) : 0,
           ...(editForm.tariff3Kwh !== "" && { tariff3Kwh: parseFloat(editForm.tariff3Kwh) }),
