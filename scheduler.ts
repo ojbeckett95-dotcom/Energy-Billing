@@ -85,6 +85,7 @@ async function runAutoReadings() {
     const timestamp = new Date().toISOString();
     const failures: Array<{ meterId: string; meterName: string; error: string }> = [];
     const recovered: string[] = [];
+    const billEndpoints = new Set(updated.bills.flatMap((b) => [b.openingReadingId, b.closingReadingId]));
     for (const r of results) {
       const { meter } = r;
       if ("error" in r) {
@@ -110,7 +111,7 @@ async function runAutoReadings() {
         console.warn(`[scheduler]   ✗ ${meter.name}: suspicious reading T1=${reading.tariff1Kwh} T2=${reading.tariff2Kwh} kWh${rawNote}: ${problem}`);
         continue;
       }
-      const { readings, replaced } = addAutoReading(updated.meterReadings, reading);
+      const { readings, replaced } = addAutoReading(updated.meterReadings, reading, billEndpoints);
       updated.meterReadings = readings;
       recovered.push(meter.id);
       ok++;

@@ -390,6 +390,17 @@ describe("DELETE /api/bills", () => {
     expect(after.meterReadings.find(r => r.id === "r6")?.billedInBillId).toBe(second.id);
   });
 
+  it("keeps the previous bill's closing reading linked to it when the next bill is deleted", async () => {
+    const first = (await (await POST(postRequest({ ...validBody, billingPeriodEnd: "2025-02-15", closingReadingId: "r2" }))).json()) as Bill;
+    const second = (await (await POST(postRequest({ ...validBody, billingPeriodStart: "2025-02-15", openingReadingId: "r2" }))).json()) as Bill;
+    expect(readData().meterReadings.find(r => r.id === "r2")?.billedInBillId).toBe(second.id);
+
+    await DELETE(deleteRequest({ ids: [second.id] }));
+    const after = readData();
+    expect(after.meterReadings.find(r => r.id === "r2")?.billedInBillId).toBe(first.id);
+    expect(after.meterReadings.find(r => r.id === "r3")?.billedInBillId).toBeUndefined();
+  });
+
   it("rejects a request without ids", async () => {
     const res = await DELETE(deleteRequest({ ids: [] }));
     expect(res.status).toBe(400);

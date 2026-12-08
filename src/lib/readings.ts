@@ -27,14 +27,20 @@ export function sameTariffValues(a: MeterReading, b: MeterReading): boolean {
 /** Adds a scheduler reading. When it matches the meter's latest reading, the latest one is
  *  replaced instead, so an idle meter keeps a single, up-to-date reading. Readings that
  *  were entered by hand, have notes, are billed or archived are never replaced, and neither is the meter's
- *  first reading: with no bill yet, it is where the first billing period starts. */
-export function addAutoReading(readings: MeterReading[], reading: MeterReading): { readings: MeterReading[]; replaced: boolean } {
+ *  first reading (with no bill yet, it is where the first billing period starts) or a reading in
+ *  `billEndpointIds` (a bill's opening or closing reading, even if its billed link was cleared). */
+export function addAutoReading(
+  readings: MeterReading[],
+  reading: MeterReading,
+  billEndpointIds: ReadonlySet<string> = new Set(),
+): { readings: MeterReading[]; replaced: boolean } {
   const latest = reading.meterId ? latestReadingForMeter(readings, reading.meterId) : undefined;
   const replaceable = latest
     && latest.readMethod === "modbus"
     && !latest.notes
     && !latest.billedInBillId
     && !latest.archived
+    && !billEndpointIds.has(latest.id)
     && readingTime(latest) <= readingTime(reading)
     && sameTariffValues(latest, reading)
     && readings.some((r) => r.meterId === reading.meterId && r.id !== latest.id);

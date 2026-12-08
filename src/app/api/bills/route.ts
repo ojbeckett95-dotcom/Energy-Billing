@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "@/lib/db";
+import { readData, updateData, unlinkDeletedBills, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "@/lib/db";
 import { generateBillPDF } from "@/lib/pdf-generator";
 import { parseBody, generateBillSchema, idListSchema } from "@/lib/validation";
 import type { Bill } from "@/lib/types";
@@ -14,12 +14,7 @@ export async function DELETE(req: NextRequest) {
   const pdfPaths = updateData((data) => {
     const paths = data.bills.filter(b => idSet.has(b.id) && b.pdfFilePath).map(b => b.pdfFilePath!);
 
-    // Clear billedInBillId from readings referencing any of these bills
-    data.meterReadings = data.meterReadings.map((r) => {
-      if (!r.billedInBillId || !idSet.has(r.billedInBillId)) return r;
-      const { billedInBillId: _, ...rest } = r;
-      return rest;
-    });
+    unlinkDeletedBills(data, idSet);
 
     data.bills = data.bills.filter(b => !idSet.has(b.id));
     return paths;

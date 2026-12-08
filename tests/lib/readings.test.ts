@@ -51,6 +51,13 @@ describe("addAutoReading", () => {
     expect(addAutoReading([first, prev], changed).replaced).toBe(false);
   });
 
+  it("never replaces a bill's opening or closing reading", () => {
+    const next = reading("new", "2026-12-07T10:01:00.000Z", 100, 50);
+    const { readings, replaced } = addAutoReading([first, prev], next, new Set(["old"]));
+    expect(replaced).toBe(false);
+    expect(readings.map((r) => r.id)).toEqual(["first", "old", "new"]);
+  });
+
   it("appends when any value changed", () => {
     const next = reading("new", "2026-12-07T10:01:00.000Z", 100.01, 50);
     const { readings, replaced } = addAutoReading([first, prev], next);

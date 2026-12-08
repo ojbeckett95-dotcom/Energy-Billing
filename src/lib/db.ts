@@ -215,6 +215,25 @@ function acquireLock(): () => void {
   }
 }
 
+/** Removes readings' links to bills that are being deleted. A reading that is still another
+ *  bill's opening or closing reading is linked to that bill instead, so it stays protected
+ *  from editing, deletion and scheduler replacement. */
+export function unlinkDeletedBills(data: AppData, deletedIds: ReadonlySet<string>): void {
+  const endpointBill = new Map<string, string>();
+  for (const b of data.bills) {
+    if (deletedIds.has(b.id)) continue;
+    endpointBill.set(b.openingReadingId, b.id);
+    endpointBill.set(b.closingReadingId, b.id);
+  }
+  data.meterReadings = data.meterReadings.map((r) => {
+    if (!r.billedInBillId || !deletedIds.has(r.billedInBillId)) return r;
+    const keep = endpointBill.get(r.id);
+    if (keep) return { ...r, billedInBillId: keep };
+    const { billedInBillId: _, ...rest } = r;
+    return rest;
+  });
+}
+
 export function generateId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
