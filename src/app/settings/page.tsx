@@ -561,6 +561,7 @@ export default function SystemSettingsPage() {
           <p className="text-xs text-slate-500 mb-4">
             Move readings older than a set number of months out of the main data file and into a separate
             archive file (<code className="font-mono">readings-archive.json</code>) in the same data directory.
+            Only billed readings are moved; each meter keeps the reading its next bill starts from.
             Archived readings are preserved and can be inspected manually — nothing is deleted.
           </p>
           <div className="mb-4">
