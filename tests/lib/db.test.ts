@@ -80,6 +80,17 @@ describe("readData / writeData", () => {
     expect(readData().customers[0].name).toBe("Acme");
   });
 
+  it("converts saved reading dates to server time", () => {
+    const data = readData();
+    data.meterReadings = [reading("utc", "2026-06-30T23:30:00.000Z"), reading("local", "2026-07-01T00:30")];
+    fs.writeFileSync(DATA_FILE, JSON.stringify(data));
+    const [utc, local] = readData().meterReadings;
+    expect(Date.parse(utc.readingDate)).toBe(Date.parse("2026-06-30T23:30:00.000Z"));
+    expect(utc.readingDate).toMatch(/[+-]\d{2}:\d{2}$/);
+    expect(local.readingDate.substring(0, 16)).toBe("2026-07-01T00:30");
+    expect(Date.parse(local.readingDate)).toBe(new Date(2026, 6, 1, 0, 30).getTime());
+  });
+
   it("merges partial settings with defaults and fills missing collections", () => {
     fs.writeFileSync(
       DATA_FILE,

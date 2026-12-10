@@ -6,6 +6,7 @@ import { readMeterTCP, writeTimeTCP, writeNightRateTCP } from "./src/lib/modbus"
 import { applyMeterOffsets, hasOffsets } from "./src/lib/meter-offsets";
 import { addAutoReading, checkReadingSanity, latestReadingForMeter, mapWithConcurrency, mergeMeterFailures } from "./src/lib/readings";
 import { generateBillPDF } from "./src/lib/pdf-generator";
+import { compareReadingDates, readingDateWithin, readingTime, serverDate, toServerTime } from "./src/lib/reading-dates";
 import { sendBillEmail, sendBillEmailFailureNotification } from "./src/lib/email";
 import type { Bill, MeterReading, Customer, SchedulerSettings, TariffRate, AppData, Meter } from "./src/lib/types";
 
@@ -19,7 +20,7 @@ async function runAutoReadings() {
   if (!data.schedulerSettings.autoReadingsEnabled) return;
 
   const now = new Date();
-  const todayDateStr = now.toISOString().substring(0, 10);
+  const todayDateStr = serverDate(now);
 
   // Force a reading when the date has changed (midnight boundary) to capture
   // the meter state at the tariff-change boundary.
@@ -82,7 +83,8 @@ async function runAutoReadings() {
 
   let ok = 0;
   updateData((updated) => {
-    const timestamp = new Date().toISOString();
+    const now = new Date();
+    const timestamp = now.toISOString();
     const failures: Array<{ meterId: string; meterName: string; error: string }> = [];
     const recovered: string[] = [];
     const billEndpoints = new Set(updated.bills.flatMap((b) => [b.openingReadingId, b.closingReadingId]));
@@ -99,7 +101,7 @@ async function runAutoReadings() {
         id: generateId(),
         customerId: meter.customerId!,
         meterId: meter.id,
-        readingDate: timestamp,
+        readingDate: toServerTime(now),
         ...applyMeterOffsets(r.raw, currentMeter),
         readMethod: "modbus",
       };
@@ -238,7 +240,7 @@ function shouldBillCustomer(customer: Customer, settings: SchedulerSettings, tod
   const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
   const effectiveBillingDay = Math.min(billingDay, daysInMonth);
   const billingDayThisMonth = new Date(today.getFullYear(), today.getMonth(), effectiveBillingDay);
-  const billingDayStr = billingDayThisMonth.toISOString().substring(0, 10);
+  const billingDayStr = serverDate(billingDayThisMonth);
   return today >= billingDayThisMonth && (!lastRun || lastRun < billingDayStr);
 }
 
@@ -247,7 +249,7 @@ async function runAutoBilling() {
   if (!data.schedulerSettings.autoBillingEnabled) return;
 
   const today = new Date();
-  const todayStr = today.toISOString().substring(0, 10);
+  const todayStr = serverDate(today);
 
   // Gate on time-of-day: only run at or after the configured time.
   // If the scheduled time was missed (e.g. app was off), it runs as soon as possible after.
@@ -277,7 +279,7 @@ async function runAutoBilling() {
         // Filter readings by this meter
         const meterReadingsForBilling = meterReadings
           .filter(r => r.meterId === meter.id)
-          .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
+          .sort((a, b) => compareReadingDates(a.readingDate, b.readingDate));
 
         if (meterReadingsForBilling.length === 0) {
           console.warn(`[scheduler]   skip ${customer.name}/${meter.name}: no readings recorded`);
@@ -426,7 +428,7 @@ async function finalizeBill(
     fresh.bills.push(bill);
     fresh.meterReadings = fresh.meterReadings.map(r => {
       if (r.meterId !== meter.id) return r;
-      if (r.readingDate < openingReading.readingDate || r.readingDate > closingReading.readingDate) return r;
+      if (!readingDateWithin(r.readingDate, openingReading.readingDate, closingReading.readingDate)) return r;
       return { ...r, billedInBillId: bill.id };
     });
     const custIdx = fresh.customers.findIndex(c => c.id === customer.id);
@@ -485,12 +487,12 @@ async function finalizeBill(
 function runAutoArchive() {
   const threeMonthsAgo = new Date();
   threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
-  const cutoff = threeMonthsAgo.toISOString();
+  const cutoff = threeMonthsAgo.getTime();
 
   const count = updateData((data) => {
     let archived = 0;
     data.meterReadings = data.meterReadings.map((r) => {
-      if (!r.archived && r.billedInBillId && r.readingDate < cutoff) {
+      if (!r.archived && r.billedInBillId && readingTime(r.readingDate) < cutoff) {
         archived++;
         return { ...r, archived: true };
       }

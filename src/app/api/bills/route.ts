@@ -3,6 +3,7 @@ import { readData, updateData, unlinkDeletedBills, generateBillId, getActiveTari
 import { generateBillPDF } from "@/lib/pdf-generator";
 import { parseBody, generateBillSchema, idListSchema } from "@/lib/validation";
 import type { Bill } from "@/lib/types";
+import { readingDateWithin, readingTime } from "@/lib/reading-dates";
 
 // DELETE /api/bills — bulk delete by IDs
 export async function DELETE(req: NextRequest) {
@@ -93,7 +94,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `${label} reading belongs to a different ${body.meterId ? "meter" : "customer"}` }, { status: 400 });
     }
   }
-  if (closingReading.readingDate < openingReading.readingDate) {
+  if (readingTime(closingReading.readingDate) < readingTime(openingReading.readingDate)) {
     return NextResponse.json({ error: "Closing reading is older than the opening reading" }, { status: 400 });
   }
 
@@ -133,7 +134,7 @@ export async function POST(req: NextRequest) {
     fresh.meterReadings = fresh.meterReadings.map((r) => {
       const sameScope = body.meterId ? r.meterId === body.meterId : r.customerId === body.customerId;
       if (!sameScope) return r;
-      if (r.readingDate < openingDate || r.readingDate > closingDate) return r;
+      if (!readingDateWithin(r.readingDate, openingDate, closingDate)) return r;
       return { ...r, billedInBillId: bill.id };
     });
   });

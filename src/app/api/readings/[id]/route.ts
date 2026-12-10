@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { updateData } from "@/lib/db";
+import { toServerReadingDate } from "@/lib/reading-dates";
 import type { AppData, MeterReading } from "@/lib/types";
 
 function isLinkedToBill(reading: MeterReading, data: AppData): boolean {
@@ -12,7 +13,8 @@ function isLinkedToBill(reading: MeterReading, data: AppData): boolean {
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const body = await req.json() as { readingDate?: string; tariff1Kwh?: number; tariff2Kwh?: number; tariff3Kwh?: number; tariff4Kwh?: number; readMethod?: string; notes?: string };
-  if (body.readingDate !== undefined && Number.isNaN(Date.parse(body.readingDate))) {
+  const readingDate = body.readingDate === undefined ? undefined : toServerReadingDate(body.readingDate);
+  if (body.readingDate !== undefined && readingDate === undefined) {
     return NextResponse.json({ error: "readingDate: expected an ISO date" }, { status: 400 });
   }
   const result = updateData((data): { status: number; error: string } | MeterReading => {
@@ -24,7 +26,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     }
     data.meterReadings[idx] = {
       ...reading,
-      ...(body.readingDate !== undefined && { readingDate: body.readingDate }),
+      ...(readingDate !== undefined && { readingDate }),
       ...(body.tariff1Kwh !== undefined && { tariff1Kwh: body.tariff1Kwh }),
       ...(body.tariff2Kwh !== undefined && { tariff2Kwh: body.tariff2Kwh }),
       ...(body.tariff3Kwh !== undefined && { tariff3Kwh: body.tariff3Kwh }),

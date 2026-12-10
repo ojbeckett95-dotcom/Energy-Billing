@@ -93,7 +93,7 @@ export default function CustomersPage() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               customerId: created.id,
-              readingDate: new Date(initialReading.date).toISOString(),
+              readingDate: initialReading.date,
               tariff1Kwh: parseFloat(initialReading.t1Kwh),
               tariff2Kwh: parseFloat(initialReading.t2Kwh),
               readMethod: "manual",

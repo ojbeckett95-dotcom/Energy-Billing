@@ -155,7 +155,7 @@ export default function ReadingsPage() {
   function openEdit(r: MeterReading) {
     setEditReading(r);
     setEditForm({
-      readingDate: format(new Date(r.readingDate), "yyyy-MM-dd'T'HH:mm"),
+      readingDate: r.readingDate.substring(0, 16),
       tariff1Kwh: String(r.tariff1Kwh),
       tariff2Kwh: String(r.tariff2Kwh),
       tariff3Kwh: r.tariff3Kwh !== undefined ? String(r.tariff3Kwh) : "",

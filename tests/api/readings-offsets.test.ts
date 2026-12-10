@@ -34,6 +34,15 @@ beforeEach(() => {
   seed();
 });
 
+describe("POST /api/readings dates", () => {
+  it("stores the form's date as server time", async () => {
+    const { status, reading } = await post({ ...base, readingDate: "2026-07-01T00:30", tariff1Kwh: 1, applyMeterOffset: false });
+    expect(status).toBe(201);
+    expect(reading.readingDate.substring(0, 16)).toBe("2026-07-01T00:30");
+    expect(Date.parse(reading.readingDate)).toBe(new Date(2026, 6, 1, 0, 30).getTime());
+  });
+});
+
 describe("POST /api/readings with meter offsets", () => {
   it("applies every tariff's offset by default", async () => {
     const { status, reading } = await post({ ...base, tariff1Kwh: 900, tariff2Kwh: 450, tariff3Kwh: 45, tariff4Kwh: 30 });

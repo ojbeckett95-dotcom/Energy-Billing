@@ -1,15 +1,13 @@
 import type { MeterReading, MeterReadingFailure } from "./types";
 import { TARIFF_NUMBERS } from "./meter-offsets";
+import { readingTime as readingDateTime } from "./reading-dates";
 
 const kwh = (r: Pick<MeterReading, "tariff1Kwh" | "tariff2Kwh" | "tariff3Kwh" | "tariff4Kwh">, n: number) =>
   r[`tariff${n}Kwh` as "tariff1Kwh"] as number | undefined;
 
-/** A reading's time in ms. Dates are compared as instants, not strings, because the reading
- *  form sends local times without an offset ("2026-12-07T08:00") while the scheduler stores UTC. */
-function readingTime(r: MeterReading): number {
-  const t = Date.parse(r.readingDate);
-  return Number.isNaN(t) ? -Infinity : t;
-}
+/** A reading's time in ms. Dates are compared as instants, so readings saved with
+ *  different UTC offsets (summer and winter time) still sort correctly. */
+const readingTime = (r: MeterReading): number => readingDateTime(r.readingDate);
 
 /** The meter's most recent reading, by reading date. */
 export function latestReadingForMeter(readings: MeterReading[], meterId: string): MeterReading | undefined {

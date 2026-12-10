@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import { compareReadingDates, readingDateWithin, serverDate, toServerReadingDate } from "./reading-dates";
 import type { AppData, AuthSettings, BrandingSettings, EmailSettings, MeterReading, SchedulerSettings, BillSegment } from "./types";
 
 
@@ -134,6 +135,12 @@ export function readData(): AppData {
   return normalizeData(parsed);
 }
 
+/** Stores the reading date in server time (older readings were saved in UTC, or in local time without an offset). */
+function toServerReadingTime(r: MeterReading): MeterReading {
+  const readingDate = typeof r.readingDate === "string" ? toServerReadingDate(r.readingDate) : undefined;
+  return readingDate && readingDate !== r.readingDate ? { ...r, readingDate } : r;
+}
+
 /** Fills in defaults for any keys missing from a parsed data file. */
 function normalizeData(parsed: Partial<AppData>): AppData {
   const defaults = makeDefaultData();
@@ -141,7 +148,7 @@ function normalizeData(parsed: Partial<AppData>): AppData {
     customers: parsed.customers ?? [],
     meters: parsed.meters ?? [],
     tariffRates: parsed.tariffRates ?? [],
-    meterReadings: parsed.meterReadings ?? [],
+    meterReadings: (parsed.meterReadings ?? []).map(toServerReadingTime),
     bills: parsed.bills ?? [],
     customerTariffSchedules: parsed.customerTariffSchedules ?? [],
     branding: { ...defaults.branding, ...(parsed.branding ?? {}) },
@@ -396,7 +403,7 @@ export function archiveOldReadings(months: number): { archived: number; archiveF
 
   const cutoff = new Date();
   cutoff.setMonth(cutoff.getMonth() - months);
-  const cutoffStr = cutoff.toISOString().substring(0, 10);
+  const cutoffStr = serverDate(cutoff);
 
   const data = readData();
   const toArchive = data.meterReadings.filter(r => r.readingDate.substring(0, 10) < cutoffStr);
@@ -474,8 +481,8 @@ export function calculateSegmentedBill(
   const scopeMeterId = meterId ?? (openingReading.meterId === closingReading.meterId ? openingReading.meterId : undefined);
   const meterReadings = data.meterReadings
     .filter(r => r.meterId === scopeMeterId && (scopeMeterId !== undefined || r.customerId === customerId))
-    .filter(r => r.readingDate >= openingReading.readingDate && r.readingDate <= closingReading.readingDate)
-    .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
+    .filter(r => readingDateWithin(r.readingDate, openingReading.readingDate, closingReading.readingDate))
+    .sort((a, b) => compareReadingDates(a.readingDate, b.readingDate));
 
   // Tariff schedule changes within the billing period (none when a tariff is forced)
   const changes = tariffOverrideId ? [] : data.customerTariffSchedules

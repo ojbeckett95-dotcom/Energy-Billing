@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "@/lib/db";
 import { generateBillPDF } from "@/lib/pdf-generator";
 import type { Bill } from "@/lib/types";
+import { compareReadingDates, readingDateWithin, serverDate } from "@/lib/reading-dates";
 
 export async function POST(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -20,7 +21,7 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
   for (const meter of customerMeters) {
     const meterReadings = data.meterReadings
       .filter((r) => r.meterId === meter.id)
-      .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
+      .sort((a, b) => compareReadingDates(a.readingDate, b.readingDate));
 
     if (meterReadings.length === 0) {
       results.push({ meter: meter.name, error: "No readings available" });
@@ -37,7 +38,7 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
 
     const closingReading = meterReadings[meterReadings.length - 1];
 
-    const today = new Date().toISOString().substring(0, 10);
+    const today = serverDate();
     let billingPeriodStart: string;
     let billingPeriodEnd: string;
 
@@ -121,14 +122,14 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
       fresh.bills.push(bill);
       fresh.meterReadings = fresh.meterReadings.map((r) => {
         if (r.meterId !== meter.id) return r;
-        if (r.readingDate < openingReading.readingDate || r.readingDate > closingReading.readingDate) return r;
+        if (!readingDateWithin(r.readingDate, openingReading.readingDate, closingReading.readingDate)) return r;
         return { ...r, billedInBillId: bill.id };
       });
       const custIdx = fresh.customers.findIndex((c) => c.id === id);
       if (custIdx >= 0) {
         fresh.customers[custIdx] = {
           ...fresh.customers[custIdx],
-          lastAutoBilledAt: new Date().toISOString().substring(0, 10),
+          lastAutoBilledAt: serverDate(),
         };
       }
     });
