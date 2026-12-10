@@ -28,7 +28,7 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
       continue;
     }
 
-    const { latestBill, openingReading, billingPeriodStart: nextStart } = nextBillStart(data, id, meter.id, meterReadings);
+    const { openingReading, standingFrom } = nextBillStart(data, id, meter.id, meterReadings);
 
     const closingReading = meterReadings[meterReadings.length - 1];
 
@@ -38,14 +38,14 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
 
     if (openingReading.id === closingReading.id) {
       // No new reading — bill for standing charge up to today
-      billingPeriodStart = latestBill?.billingPeriodEnd ?? openingReading.readingDate.substring(0, 10);
+      billingPeriodStart = standingFrom ?? openingReading.readingDate.substring(0, 10);
       billingPeriodEnd = today;
       if (billingPeriodStart >= billingPeriodEnd) {
         results.push({ meter: meter.name, error: "No new reading and billing period is 0 days" });
         continue;
       }
     } else {
-      billingPeriodStart = nextStart;
+      billingPeriodStart = openingReading.readingDate.substring(0, 10);
       billingPeriodEnd = closingReading.readingDate.substring(0, 10);
     }
 
@@ -83,7 +83,7 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
         generatedAt: generatedAt.toISOString(),
       };
     } else {
-      const segResult = calculateSegmentedBill(id, meter.id, billingPeriodStart, billingPeriodEnd, openingReading, closingReading, data);
+      const segResult = calculateSegmentedBill(id, meter.id, billingPeriodStart, billingPeriodEnd, openingReading, closingReading, data, undefined, standingFrom);
       if ("error" in segResult) {
         results.push({ meter: meter.name, error: segResult.error });
         continue;

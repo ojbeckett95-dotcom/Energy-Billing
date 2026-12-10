@@ -253,8 +253,8 @@ async function runAutoBilling() {
           continue;
         }
 
-        // The latest bill for this meter gives the opening reading and period start
-        const { latestBill, openingReading, billingPeriodStart: nextStart } =
+        // The latest bill for this meter gives the opening reading and where standing charges are paid up to
+        const { openingReading, standingFrom } =
           nextBillStart(data, customer.id, meter.id, meterReadingsForBilling);
 
         const closingReading = meterReadingsForBilling[meterReadingsForBilling.length - 1];
@@ -265,7 +265,7 @@ async function runAutoBilling() {
 
         if (openingReading.id === closingReading.id) {
           // No new reading since last bill — still bill for standing charge up to today
-          billingPeriodStart = latestBill?.billingPeriodEnd ?? openingReading.readingDate.substring(0, 10);
+          billingPeriodStart = standingFrom ?? openingReading.readingDate.substring(0, 10);
           billingPeriodEnd = todayStr;
           if (billingPeriodStart >= billingPeriodEnd) {
             console.warn(`[scheduler]   skip ${customer.name}/${meter.name}: no new reading and period is 0 days`);
@@ -273,7 +273,7 @@ async function runAutoBilling() {
           }
           console.log(`[scheduler]   note: ${customer.name}/${meter.name}: no new reading — billing standing charge only`);
         } else {
-          billingPeriodStart = nextStart;
+          billingPeriodStart = openingReading.readingDate.substring(0, 10);
           billingPeriodEnd = closingReading.readingDate.substring(0, 10);
         }
 
@@ -323,6 +323,8 @@ async function runAutoBilling() {
           openingReading,
           closingReading,
           data,
+          undefined,
+          standingFrom,
         );
 
         if ("error" in segResult) {

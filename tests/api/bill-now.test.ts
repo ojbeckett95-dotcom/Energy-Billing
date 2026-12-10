@@ -60,10 +60,53 @@ describe("POST /api/customers/[id]/bill-now", () => {
       ],
     );
     const next = await billNow();
-    expect(next.billingPeriodStart).toBe("2025-02-01");
     expect(next.openingReadingId).toBe("r1");
     expect(next.tariff1Usage).toBe(30);
     expect(next.standingCharge).toBeCloseTo(14 * 0.5);
+  });
+
+  it("bills earlier usage at its own tariff after a standing-charge-only bill", async () => {
+    seed(
+      [
+        reading("r1", "2025-01-01T12:00:00.000Z", 100),
+        reading("r2", "2025-01-10T12:00:00.000Z", 110),
+        reading("r3", "2025-02-15T12:00:00.000Z", 130),
+      ],
+      [
+        bill("b1", "2024-12-01", "2025-01-01", "r0", "r1", 15.5),
+        bill("b2", "2025-01-01", "2025-02-01", "r1", "r1", 15.5),
+      ],
+    );
+    const data = structuredClone(readData());
+    data.tariffRates.push({ ...data.tariffRates[0], id: "t2", name: "New", tariff1RatePerKwh: 2 });
+    data.customerTariffSchedules = [{ id: "s1", customerId: "c1", tariffRateId: "t2", effectiveFrom: "2025-01-05" }];
+    writeData(data);
+    const next = await billNow();
+    expect(next.tariff1Usage).toBe(30);
+    expect(next.tariff1Cost).toBeCloseTo(10 * 1 + 20 * 2);
+    expect(next.standingCharge).toBeCloseTo(14 * 0.5);
+  });
+
+  it("bills a backfilled reading dated before the last standing-charge-only bill ended", async () => {
+    seed(
+      [reading("r1", "2025-01-01T12:00:00.000Z", 100), reading("r2", "2025-01-20T12:00:00.000Z", 125)],
+      [
+        bill("b1", "2024-12-01", "2025-01-01", "r0", "r1", 15.5),
+        bill("b2", "2025-01-01", "2025-02-01", "r1", "r1", 15.5),
+      ],
+    );
+    const next = await billNow();
+    expect(next.openingReadingId).toBe("r1");
+    expect(next.tariff1Usage).toBe(25);
+    expect(next.standingCharge).toBe(0);
+
+    const data = structuredClone(readData());
+    data.meterReadings.push(reading("r3", "2025-02-15T12:00:00.000Z", 140));
+    writeData(data);
+    const after = await billNow();
+    expect(after.openingReadingId).toBe("r2");
+    expect(after.tariff1Usage).toBe(15);
+    expect(after.standingCharge).toBeCloseTo(14 * 0.5);
   });
 
   it("opens at the later of two bills ending on the same day", async () => {

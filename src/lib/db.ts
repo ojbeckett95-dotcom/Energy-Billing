@@ -429,27 +429,27 @@ export function archiveOldReadings(months: number): { archived: number; archiveF
   return { archived: newEntries.length, archiveFile: ARCHIVE_FILE };
 }
 
-/** Returns the tariff rate ID active for a customer on a given date (YYYY-MM-DD).
- *  Looks at per-customer scheduled changes first, falls back to customer.tariffPlanId. */
-/** Where the meter's next bill starts: the closing reading of its latest bill and that bill's
- *  end date (later than the reading after a standing-charge-only bill), or else the meter's
- *  first reading and its date. `meterReadings` are the meter's readings, oldest first. */
+/** Where the meter's next bill starts. The opening reading is the latest bill closing reading
+ *  (or the meter's first reading); standing charges are already paid up to `standingFrom`, the
+ *  latest bill end date, which a standing-charge-only bill moves past that reading.
+ *  `meterReadings` are the meter's readings, oldest first. */
 export function nextBillStart(
   data: AppData,
   customerId: string,
   meterId: string,
   meterReadings: MeterReading[],
-): { latestBill?: Bill; openingReading: MeterReading; billingPeriodStart: string } {
+): { latestBill?: Bill; openingReading: MeterReading; standingFrom?: string } {
   const closingTime = (b: Bill) => readingTime(data.meterReadings.find(r => r.id === b.closingReadingId)?.readingDate ?? "");
-  const latestBill = data.bills
-    .filter(b => b.customerId === customerId && b.meterId === meterId)
-    .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd)
-      || closingTime(b) - closingTime(a)
+  const bills = data.bills.filter(b => b.customerId === customerId && b.meterId === meterId);
+  const latestBill = [...bills]
+    .sort((a, b) => closingTime(b) - closingTime(a)
+      || b.billingPeriodEnd.localeCompare(a.billingPeriodEnd)
       || b.generatedAt.localeCompare(a.generatedAt))[0];
   const closing = latestBill && data.meterReadings.find(r => r.id === latestBill.closingReadingId);
-  const openingReading = closing ?? meterReadings[0];
-  const billingPeriodStart = closing ? latestBill.billingPeriodEnd.substring(0, 10) : openingReading.readingDate.substring(0, 10);
-  return { latestBill, openingReading, billingPeriodStart };
+  const standingFrom = bills.length
+    ? bills.map(b => b.billingPeriodEnd.substring(0, 10)).sort().at(-1)
+    : undefined;
+  return { latestBill, openingReading: closing ?? meterReadings[0], standingFrom };
 }
 
 /** A same-day bill charges its day, so the bill that opens at its closing reading on that day
@@ -468,6 +468,8 @@ export function firstDayAlreadyCharged(
   return prev.standingCharge > 0 || firstDayAlreadyCharged(data, prev.openingReadingId, billingPeriodStart, seen);
 }
 
+/** Returns the tariff rate ID active for a customer on a given date (YYYY-MM-DD).
+ *  Looks at per-customer scheduled changes first, falls back to customer.tariffPlanId. */
 export function getActiveTariffId(customerId: string, date: string, data: AppData): string {
   const schedule = data.customerTariffSchedules
     .filter(s => s.customerId === customerId && s.effectiveFrom <= date)
@@ -508,6 +510,7 @@ export function calculateSegmentedBill(
   closingReading: MeterReading,
   data: AppData,
   tariffOverrideId?: string,
+  standingFrom?: string,
 ): BillingSegmentResult | { error: string } {
   if (openingReading.id === closingReading.id) {
     return { error: "Opening and closing readings are the same" };
@@ -534,7 +537,7 @@ export function calculateSegmentedBill(
   }
   boundaries.push(closingReading);
 
-  let firstDayCharged = firstDayAlreadyCharged(data, openingReading.id, billingPeriodStart);
+  let firstDayCharged = firstDayAlreadyCharged(data, openingReading.id, standingFrom ?? billingPeriodStart);
   const segments: BillSegment[] = [];
   let totalT1Usage = 0, totalT2Usage = 0, totalT3Usage = 0, totalT4Usage = 0;
   let totalT1Cost = 0, totalT2Cost = 0, totalT3Cost = 0, totalT4Cost = 0;
@@ -553,10 +556,14 @@ export function calculateSegmentedBill(
     const tariff = data.tariffRates.find(t => t.id === tariffId);
     if (!tariff) return { error: `No tariff plan assigned for period starting ${periodStart}` };
 
+    // Standing charges run from `standingFrom` when given (usage segments still follow the readings).
     // A same-day bill is charged one day; a same-day segment inside a longer bill none.
-    let days = billingPeriodStart === billingPeriodEnd ? 1 : Math.ceil(
-      (new Date(periodEnd).getTime() - new Date(periodStart).getTime()) / (1000 * 60 * 60 * 24),
-    );
+    const chargeFrom = standingFrom === undefined ? periodStart
+      : i === 0 || standingFrom > periodStart ? standingFrom : periodStart;
+    let days = Math.max(0, Math.ceil(
+      (new Date(periodEnd).getTime() - new Date(chargeFrom).getTime()) / (1000 * 60 * 60 * 24),
+    ));
+    if (billingPeriodStart === billingPeriodEnd && chargeFrom === billingPeriodStart) days = 1;
     if (firstDayCharged && days > 0) {
       days--;
       firstDayCharged = false;
