@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readData, updateData, generateId } from "@/lib/db";
+import { toServerReadingDate } from "@/lib/reading-dates";
 
 // GET /api/meters/[id]/csv — export all readings for this meter as CSV
 export async function GET(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -67,7 +68,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       };
 
       const csvId = field("id") ?? "";
-      const readingDate = field("readingDate") ?? "";
+      const readingDate = toServerReadingDate(field("readingDate") ?? "");
       const tariff1Kwh = parseFloat(field("tariff1Kwh") ?? "");
       const tariff2Kwh = parseFloat(field("tariff2Kwh") ?? "");
       const tariff3Kwh = optionalNumber(field("tariff3Kwh"));
@@ -75,7 +76,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const readMethod = field("readMethod") === "modbus" ? "modbus" as const : "manual" as const;
       const notes = field("notes");
 
-      if (Number.isNaN(Date.parse(readingDate))) { skipped++; continue; }
+      if (readingDate === undefined) { skipped++; continue; }
       if (!Number.isFinite(tariff1Kwh) || !Number.isFinite(tariff2Kwh)) { skipped++; continue; }
       if (tariff1Kwh < 0 || tariff2Kwh < 0) { skipped++; continue; }
 

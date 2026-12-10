@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { toServerReadingDate } from "./reading-dates";
 
 /** Parses and validates a JSON request body, returning a 400 response on any problem. */
 export async function parseBody<S extends z.ZodType>(
@@ -52,7 +53,7 @@ export const generateBillSchema = z.object({
 export const readingSchema = z.object({
   customerId: z.string().min(1).optional(),
   meterId: z.string().min(1).optional(),
-  readingDate: isoDateTime,
+  readingDate: isoDateTime.transform(v => toServerReadingDate(v)!),
   tariff1Kwh: kwh,
   tariff2Kwh: kwh,
   tariff3Kwh: kwh.optional(),

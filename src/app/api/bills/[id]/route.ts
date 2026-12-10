@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, writeData, saveBillPDFToFile } from "@/lib/db";
+import { readData, updateData, unlinkDeletedBills, saveBillPDFToFile } from "@/lib/db";
 import { generateBillPDF } from "@/lib/pdf-generator";
 import { sendBillEmail } from "@/lib/email";
 import fs from "fs";
@@ -14,24 +14,32 @@ export async function GET(_: NextRequest, { params }: { params: Promise<{ id: st
 
 export async function DELETE(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const data = readData();
-
-  // Delete PDF file from disk if it exists
-  const bill = data.bills.find((b) => b.id === id);
-  if (bill?.pdfFilePath && fs.existsSync(bill.pdfFilePath)) {
-    try { fs.unlinkSync(bill.pdfFilePath); } catch { /* ignore */ }
-  }
-
-  // Clear billedInBillId from all readings that reference this bill
-  data.meterReadings = data.meterReadings.map((r) => {
-    if (r.billedInBillId !== id) return r;
-    const { billedInBillId: _, ...rest } = r;
-    return rest;
+  const pdfFilePath = updateData((data) => {
+    const bill = data.bills.find((b) => b.id === id);
+    unlinkDeletedBills(data, new Set([id]));
+    data.bills = data.bills.filter((b) => b.id !== id);
+    return bill?.pdfFilePath;
   });
 
-  data.bills = data.bills.filter((b) => b.id !== id);
-  writeData(data);
+  if (pdfFilePath && fs.existsSync(pdfFilePath)) {
+    try { fs.unlinkSync(pdfFilePath); } catch { /* ignore */ }
+  }
   return NextResponse.json({ success: true });
+}
+
+/** Applies `changes` to the saved bill under the data lock, so writes made while a PDF or
+ *  email was being produced are kept. Undefined values remove the field. */
+function updateBill(id: string, changes: Partial<Bill>): Bill | undefined {
+  return updateData((data) => {
+    const idx = data.bills.findIndex((b) => b.id === id);
+    if (idx === -1) return undefined;
+    const bill: Bill = { ...data.bills[idx], ...changes };
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === undefined) delete bill[key as keyof Bill];
+    }
+    data.bills[idx] = bill;
+    return bill;
+  });
 }
 
 // PATCH /api/bills/[id] – update status or regenerate PDF
@@ -71,13 +79,11 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       return NextResponse.json({ error: result.error }, { status: 500 });
     }
 
-    if (body.action === "send") {
-      bill.status = "sent";
-    }
-    bill.sentAt = new Date().toISOString();
-    data.bills[idx] = bill;
-    writeData(data);
-    return NextResponse.json({ success: true, bill });
+    const sent = updateBill(id, {
+      ...(body.action === "send" && { status: "sent" as const }),
+      sentAt: new Date().toISOString(),
+    });
+    return NextResponse.json({ success: true, bill: sent ?? bill });
   }
 
   if (body.action === "regenerate-pdf") {
@@ -92,22 +98,17 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     const pdfBytes = await generateBillPDF(bill, customer, tariff, data.branding, openingReading, closingReading, meter);
     const storagePath = data.schedulerSettings.pdfStoragePath;
     if (storagePath) {
-      bill.pdfFilePath = saveBillPDFToFile(bill.id, pdfBytes, storagePath);
-      bill.pdfBase64 = undefined;
+      updateBill(id, { pdfFilePath: saveBillPDFToFile(bill.id, pdfBytes, storagePath), pdfBase64: undefined });
     } else {
-      bill.pdfBase64 = Buffer.from(pdfBytes).toString("base64");
-      bill.pdfFilePath = undefined;
+      updateBill(id, { pdfBase64: Buffer.from(pdfBytes).toString("base64"), pdfFilePath: undefined });
     }
-    data.bills[idx] = bill;
-    writeData(data);
     return NextResponse.json({ success: true });
   }
 
   if (body.status) {
-    bill.status = body.status as Bill["status"];
-    data.bills[idx] = bill;
-    writeData(data);
-    return NextResponse.json(bill);
+    const updated = updateBill(id, { status: body.status as Bill["status"] });
+    if (!updated) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    return NextResponse.json(updated);
   }
 
   return NextResponse.json({ error: "No action specified" }, { status: 400 });

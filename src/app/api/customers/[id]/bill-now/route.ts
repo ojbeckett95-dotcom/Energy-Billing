@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "@/lib/db";
+import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill, firstDayAlreadyCharged, nextBillStart } from "@/lib/db";
 import { generateBillPDF } from "@/lib/pdf-generator";
 import type { Bill } from "@/lib/types";
+import { compareReadingDates, readingDateWithin, serverDate } from "@/lib/reading-dates";
 
 export async function POST(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -20,30 +21,24 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
   for (const meter of customerMeters) {
     const meterReadings = data.meterReadings
       .filter((r) => r.meterId === meter.id)
-      .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
+      .sort((a, b) => compareReadingDates(a.readingDate, b.readingDate));
 
     if (meterReadings.length === 0) {
       results.push({ meter: meter.name, error: "No readings available" });
       continue;
     }
 
-    const latestBill = data.bills
-      .filter((b) => b.customerId === id && b.meterId === meter.id)
-      .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd) || b.generatedAt.localeCompare(a.generatedAt))[0];
-
-    const openingReading = latestBill
-      ? (data.meterReadings.find((r) => r.id === latestBill.closingReadingId) ?? meterReadings[0])
-      : meterReadings[0];
+    const { openingReading, standingFrom } = nextBillStart(data, id, meter.id, meterReadings);
 
     const closingReading = meterReadings[meterReadings.length - 1];
 
-    const today = new Date().toISOString().substring(0, 10);
+    const today = serverDate();
     let billingPeriodStart: string;
     let billingPeriodEnd: string;
 
     if (openingReading.id === closingReading.id) {
       // No new reading — bill for standing charge up to today
-      billingPeriodStart = latestBill?.billingPeriodEnd ?? openingReading.readingDate.substring(0, 10);
+      billingPeriodStart = standingFrom ?? openingReading.readingDate.substring(0, 10);
       billingPeriodEnd = today;
       if (billingPeriodStart >= billingPeriodEnd) {
         results.push({ meter: meter.name, error: "No new reading and billing period is 0 days" });
@@ -68,7 +63,11 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
       billTariff = tariff;
       const billingDays = Math.ceil(
         (new Date(billingPeriodEnd).getTime() - new Date(billingPeriodStart).getTime()) / (1000 * 60 * 60 * 24),
-      );
+      ) - (firstDayAlreadyCharged(data, openingReading.id, billingPeriodStart) ? 1 : 0);
+      if (billingDays <= 0) {
+        results.push({ meter: meter.name, error: "No new reading and billing period is 0 days" });
+        continue;
+      }
       const standingCharge = billingDays * tariff.standingChargePerDay;
       const subtotal = standingCharge;
       const vat = subtotal * (tariff.vatRate / 100);
@@ -84,7 +83,7 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
         generatedAt: generatedAt.toISOString(),
       };
     } else {
-      const segResult = calculateSegmentedBill(id, meter.id, billingPeriodStart, billingPeriodEnd, openingReading, closingReading, data);
+      const segResult = calculateSegmentedBill(id, meter.id, billingPeriodStart, billingPeriodEnd, openingReading, closingReading, data, undefined, standingFrom);
       if ("error" in segResult) {
         results.push({ meter: meter.name, error: segResult.error });
         continue;
@@ -121,14 +120,14 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
       fresh.bills.push(bill);
       fresh.meterReadings = fresh.meterReadings.map((r) => {
         if (r.meterId !== meter.id) return r;
-        if (r.readingDate < openingReading.readingDate || r.readingDate > closingReading.readingDate) return r;
+        if (!readingDateWithin(r.readingDate, openingReading.readingDate, closingReading.readingDate)) return r;
         return { ...r, billedInBillId: bill.id };
       });
       const custIdx = fresh.customers.findIndex((c) => c.id === id);
       if (custIdx >= 0) {
         fresh.customers[custIdx] = {
           ...fresh.customers[custIdx],
-          lastAutoBilledAt: new Date().toISOString().substring(0, 10),
+          lastAutoBilledAt: serverDate(),
         };
       }
     });

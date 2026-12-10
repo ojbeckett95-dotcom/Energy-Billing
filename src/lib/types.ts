@@ -238,7 +238,9 @@ export interface MeterReadingFailure {
   meterId: string;
   meterName: string;
   error: string;
-  timestamp: string;
+  timestamp: string;       // most recent failure
+  count?: number;          // consecutive failed polls; absent on entries from before v1.6
+  firstFailedAt?: string;  // when this run of failures started
 }
 
 export interface AppData {

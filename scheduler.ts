@@ -1,14 +1,18 @@
 // Background scheduler: auto meter readings + auto billing
 // Run with: bun run scheduler.ts
 
-import { readData, updateData, generateBillId, generateId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "./src/lib/db";
+import { readData, updateData, backupDataFile, generateBillId, generateId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill, firstDayAlreadyCharged, nextBillStart } from "./src/lib/db";
 import { readMeterTCP, writeTimeTCP, writeNightRateTCP } from "./src/lib/modbus";
 import { applyMeterOffsets, hasOffsets } from "./src/lib/meter-offsets";
+import { addAutoReading, checkReadingSanity, latestReadingForMeter, mapWithConcurrency, mergeMeterFailures } from "./src/lib/readings";
 import { generateBillPDF } from "./src/lib/pdf-generator";
+import { compareReadingDates, readingDateWithin, readingTime, serverDate, toServerTime } from "./src/lib/reading-dates";
+import { shouldBillCustomer } from "./src/lib/billing";
 import { sendBillEmail, sendBillEmailFailureNotification } from "./src/lib/email";
-import type { Bill, MeterReading, Customer, SchedulerSettings, TariffRate, AppData, Meter } from "./src/lib/types";
+import type { Bill, MeterReading, Customer, TariffRate, AppData, Meter } from "./src/lib/types";
 
 const CHECK_INTERVAL_MS = 60_000; // check every minute
+const POLL_CONCURRENCY = 10;      // meters read/written at the same time
 let lastTimeSyncHour = -1; // tracks last hour we sent time to meters
 let lastReadingDate = "";  // YYYY-MM-DD — tracks date change so we force a midnight reading
 
@@ -17,7 +21,7 @@ async function runAutoReadings() {
   if (!data.schedulerSettings.autoReadingsEnabled) return;
 
   const now = new Date();
-  const todayDateStr = now.toISOString().substring(0, 10);
+  const todayDateStr = serverDate(now);
 
   // Force a reading when the date has changed (midnight boundary) to capture
   // the meter state at the tariff-change boundary.
@@ -34,13 +38,18 @@ async function runAutoReadings() {
   const meters = data.meters;
   console.log(`[scheduler] Auto-readings: polling ${meters.length} meter(s)...`);
 
-  let ok = 0;
-  const failures: Array<{ meterId: string; meterName: string; error: string }> = [];
-  for (const meter of meters) {
-    if (!meter.customerId) {
-      console.warn(`[scheduler]   skip ${meter.name}${meter.serialNumber ? ` (${meter.serialNumber})` : ""}: no customer assigned`);
-      continue;
-    }
+  type PollResult =
+    | { meter: Meter; raw: Pick<MeterReading, "tariff1Kwh" | "tariff2Kwh" | "tariff3Kwh" | "tariff4Kwh"> }
+    | { meter: Meter; error: string };
+
+  const polled = meters.filter((meter) => {
+    if (meter.customerId) return true;
+    console.warn(`[scheduler]   skip ${meter.name}${meter.serialNumber ? ` (${meter.serialNumber})` : ""}: no customer assigned`);
+    return false;
+  });
+
+  // Read meters in parallel so one unreachable meter's timeout doesn't hold up the rest.
+  const results = await mapWithConcurrency(polled, POLL_CONCURRENCY, async (meter): Promise<PollResult> => {
     try {
       const result = await readMeterTCP(
         meter.meterIp,
@@ -55,47 +64,64 @@ async function runAutoReadings() {
         meter.meterT4Register,
         meter.registerUnit,
       );
-
       if (result.success && result.tariff1Kwh !== undefined && result.tariff2Kwh !== undefined) {
-        // Use the latest saved offsets in case the meter was edited while polling
-        const currentMeter = readData().meters.find((m) => m.id === meter.id) ?? meter;
-        const values = applyMeterOffsets({
-          tariff1Kwh: result.tariff1Kwh,
-          tariff2Kwh: result.tariff2Kwh,
-          ...(result.tariff3Kwh !== undefined && { tariff3Kwh: result.tariff3Kwh }),
-          ...(result.tariff4Kwh !== undefined && { tariff4Kwh: result.tariff4Kwh }),
-        }, currentMeter);
-        const reading: MeterReading = {
-          id: generateId(),
-          customerId: meter.customerId,
-          meterId: meter.id,
-          readingDate: new Date().toISOString(),
-          ...values,
-          readMethod: "modbus",
+        return {
+          meter,
+          raw: {
+            tariff1Kwh: result.tariff1Kwh,
+            tariff2Kwh: result.tariff2Kwh,
+            ...(result.tariff3Kwh !== undefined && { tariff3Kwh: result.tariff3Kwh }),
+            ...(result.tariff4Kwh !== undefined && { tariff4Kwh: result.tariff4Kwh }),
+          },
         };
-        updateData((d) => { d.meterReadings.push(reading); });
-        ok++;
-        console.log(`[scheduler]   ✓ ${meter.name}: T1=${reading.tariff1Kwh} T2=${reading.tariff2Kwh} kWh${hasOffsets(currentMeter) ? ` (raw T1=${result.tariff1Kwh} T2=${result.tariff2Kwh}, offsets applied)` : ""}`);
-      } else {
-        const error = result.error ?? "Unknown error";
-        failures.push({ meterId: meter.id, meterName: meter.name, error });
-        console.warn(`[scheduler]   ✗ ${meter.name}: ${error}`);
       }
+      return { meter, error: result.error ?? "Unknown error" };
     } catch (err) {
-      const error = err instanceof Error ? err.message : "Unknown error";
-      failures.push({ meterId: meter.id, meterName: meter.name, error });
       console.error(`[scheduler]   error reading ${meter.name}:`, err);
+      return { meter, error: err instanceof Error ? err.message : "Unknown error" };
     }
-  }
+  });
 
+  let ok = 0;
   updateData((updated) => {
-    updated.schedulerSettings.lastAutoReadAt = new Date().toISOString();
-    const timestamp = new Date().toISOString();
-    // Keep only the last 50 failures to prevent unbounded growth
-    updated.meterReadingFailures = [
-      ...(updated.meterReadingFailures ?? []),
-      ...failures.map((f) => ({ ...f, timestamp })),
-    ].slice(-50);
+    const now = new Date();
+    const timestamp = now.toISOString();
+    const failures: Array<{ meterId: string; meterName: string; error: string }> = [];
+    const recovered: string[] = [];
+    const billEndpoints = new Set(updated.bills.flatMap((b) => [b.openingReadingId, b.closingReadingId]));
+    for (const r of results) {
+      const { meter } = r;
+      if ("error" in r) {
+        failures.push({ meterId: meter.id, meterName: meter.name, error: r.error });
+        console.warn(`[scheduler]   ✗ ${meter.name}: ${r.error}`);
+        continue;
+      }
+      // Use the latest saved offsets in case the meter was edited while polling
+      const currentMeter = updated.meters.find((m) => m.id === meter.id) ?? meter;
+      const reading: MeterReading = {
+        id: generateId(),
+        customerId: meter.customerId!,
+        meterId: meter.id,
+        readingDate: toServerTime(now),
+        ...applyMeterOffsets(r.raw, currentMeter),
+        readMethod: "modbus",
+      };
+      const rawNote = hasOffsets(currentMeter) ? ` (raw T1=${r.raw.tariff1Kwh} T2=${r.raw.tariff2Kwh}, offsets applied)` : "";
+      const problem = checkReadingSanity(latestReadingForMeter(updated.meterReadings, meter.id), reading);
+      if (problem) {
+        const error = `Reading not saved: ${problem}. Check the meter's Register Unit and offsets; if the new value is right, enter it as a manual reading.`;
+        failures.push({ meterId: meter.id, meterName: meter.name, error });
+        console.warn(`[scheduler]   ✗ ${meter.name}: suspicious reading T1=${reading.tariff1Kwh} T2=${reading.tariff2Kwh} kWh${rawNote}: ${problem}`);
+        continue;
+      }
+      const { readings, replaced } = addAutoReading(updated.meterReadings, reading, billEndpoints);
+      updated.meterReadings = readings;
+      recovered.push(meter.id);
+      ok++;
+      console.log(`[scheduler]   ✓ ${meter.name}: T1=${reading.tariff1Kwh} T2=${reading.tariff2Kwh} kWh${rawNote}${replaced ? " (unchanged, replaced previous reading)" : ""}`);
+    }
+    updated.schedulerSettings.lastAutoReadAt = timestamp;
+    updated.meterReadingFailures = mergeMeterFailures(updated.meterReadingFailures ?? [], failures, recovered, timestamp);
   });
   lastReadingDate = todayDateStr;
   console.log(`[scheduler] Auto-readings done: ${ok}/${meters.length} succeeded`);
@@ -116,7 +142,7 @@ async function runTimeSync() {
 
   console.log(`[scheduler] Time sync: sending time to ${meters.length} meter(s)...`);
   let ok = 0;
-  for (const meter of meters) {
+  await mapWithConcurrency(meters, POLL_CONCURRENCY, async (meter) => {
     try {
       const result = await writeTimeTCP(
         meter.meterIp,
@@ -133,7 +159,7 @@ async function runTimeSync() {
     } catch (err) {
       console.error(`[scheduler]   error syncing time to ${meter.name}:`, err);
     }
-  }
+  });
   lastTimeSyncHour = hour;
   console.log(`[scheduler] Time sync done: ${ok}/${meters.length} succeeded`);
 }
@@ -158,7 +184,7 @@ async function runNightRateSync() {
 
   console.log(`[scheduler] Night rate sync: sending config to ${meters.length} meter(s)...`);
   let ok = 0;
-  for (const meter of meters) {
+  await mapWithConcurrency(meters, POLL_CONCURRENCY, async (meter) => {
     try {
       const result = await writeNightRateTCP(
         meter.meterIp,
@@ -181,42 +207,8 @@ async function runNightRateSync() {
     } catch (err) {
       console.error(`[scheduler]   error syncing night rate to ${meter.name}:`, err);
     }
-  }
+  });
   console.log(`[scheduler] Night rate sync done: ${ok}/${meters.length} succeeded`);
-}
-
-// Determine whether a customer should be auto-billed right now.
-// Falls back to global SchedulerSettings when customer has no custom schedule.
-function shouldBillCustomer(customer: Customer, settings: SchedulerSettings, today: Date, todayStr: string): boolean {
-  if (customer.autoBillingEnabled === false) return false;
-
-  const mode = customer.billingMode ?? settings.autoBillingMode ?? "day-of-month";
-  const lastRun = customer.lastAutoBilledAt;
-
-  if (mode === "weekly") {
-    const dayOfWeek = customer.billingDayOfWeek ?? 1; // default Monday
-    if (today.getDay() !== dayOfWeek) return false;
-    if (lastRun) {
-      const daysSince = (today.getTime() - new Date(lastRun).getTime()) / (1000 * 60 * 60 * 24);
-      if (daysSince < 6) return false; // prevent double-billing on same week
-    }
-    return true;
-  }
-
-  if (mode === "interval-days") {
-    const intervalDays = customer.billingIntervalDays ?? settings.autoBillingIntervalDays ?? 30;
-    if (!lastRun) return true;
-    const daysSinceLast = (today.getTime() - new Date(lastRun).getTime()) / (1000 * 60 * 60 * 24);
-    return daysSinceLast >= intervalDays;
-  }
-
-  // day-of-month
-  const billingDay = customer.billingDayOfMonth ?? settings.autoBillingDayOfMonth;
-  const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
-  const effectiveBillingDay = Math.min(billingDay, daysInMonth);
-  const billingDayThisMonth = new Date(today.getFullYear(), today.getMonth(), effectiveBillingDay);
-  const billingDayStr = billingDayThisMonth.toISOString().substring(0, 10);
-  return today >= billingDayThisMonth && (!lastRun || lastRun < billingDayStr);
 }
 
 async function runAutoBilling() {
@@ -224,7 +216,7 @@ async function runAutoBilling() {
   if (!data.schedulerSettings.autoBillingEnabled) return;
 
   const today = new Date();
-  const todayStr = today.toISOString().substring(0, 10);
+  const todayStr = serverDate(today);
 
   // Gate on time-of-day: only run at or after the configured time.
   // If the scheduled time was missed (e.g. app was off), it runs as soon as possible after.
@@ -254,21 +246,16 @@ async function runAutoBilling() {
         // Filter readings by this meter
         const meterReadingsForBilling = meterReadings
           .filter(r => r.meterId === meter.id)
-          .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
+          .sort((a, b) => compareReadingDates(a.readingDate, b.readingDate));
 
         if (meterReadingsForBilling.length === 0) {
           console.warn(`[scheduler]   skip ${customer.name}/${meter.name}: no readings recorded`);
           continue;
         }
 
-        // Find latest bill for this specific meter to determine opening reading
-        const latestBill = bills
-          .filter(b => b.customerId === customer.id && b.meterId === meter.id)
-          .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd))[0];
-
-        const openingReading = latestBill
-          ? (meterReadings.find(r => r.id === latestBill.closingReadingId) ?? meterReadingsForBilling[0])
-          : meterReadingsForBilling[0];
+        // The latest bill for this meter gives the opening reading and where standing charges are paid up to
+        const { openingReading, standingFrom } =
+          nextBillStart(data, customer.id, meter.id, meterReadingsForBilling);
 
         const closingReading = meterReadingsForBilling[meterReadingsForBilling.length - 1];
 
@@ -278,7 +265,7 @@ async function runAutoBilling() {
 
         if (openingReading.id === closingReading.id) {
           // No new reading since last bill — still bill for standing charge up to today
-          billingPeriodStart = latestBill?.billingPeriodEnd ?? openingReading.readingDate.substring(0, 10);
+          billingPeriodStart = standingFrom ?? openingReading.readingDate.substring(0, 10);
           billingPeriodEnd = todayStr;
           if (billingPeriodStart >= billingPeriodEnd) {
             console.warn(`[scheduler]   skip ${customer.name}/${meter.name}: no new reading and period is 0 days`);
@@ -303,7 +290,11 @@ async function runAutoBilling() {
           const billingDays = Math.ceil(
             (new Date(billingPeriodEnd).getTime() - new Date(billingPeriodStart).getTime()) /
               (1000 * 60 * 60 * 24),
-          );
+          ) - (firstDayAlreadyCharged(data, openingReading.id, billingPeriodStart) ? 1 : 0);
+          if (billingDays <= 0) {
+            console.warn(`[scheduler]   skip ${customer.name}/${meter.name}: no new reading and period is 0 days`);
+            continue;
+          }
           const standingCharge = billingDays * tariff.standingChargePerDay;
           const subtotal = standingCharge;
           const vat = subtotal * (tariff.vatRate / 100);
@@ -332,6 +323,8 @@ async function runAutoBilling() {
           openingReading,
           closingReading,
           data,
+          undefined,
+          standingFrom,
         );
 
         if ("error" in segResult) {
@@ -403,7 +396,7 @@ async function finalizeBill(
     fresh.bills.push(bill);
     fresh.meterReadings = fresh.meterReadings.map(r => {
       if (r.meterId !== meter.id) return r;
-      if (r.readingDate < openingReading.readingDate || r.readingDate > closingReading.readingDate) return r;
+      if (!readingDateWithin(r.readingDate, openingReading.readingDate, closingReading.readingDate)) return r;
       return { ...r, billedInBillId: bill.id };
     });
     const custIdx = fresh.customers.findIndex(c => c.id === customer.id);
@@ -462,12 +455,12 @@ async function finalizeBill(
 function runAutoArchive() {
   const threeMonthsAgo = new Date();
   threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
-  const cutoff = threeMonthsAgo.toISOString();
+  const cutoff = threeMonthsAgo.getTime();
 
   const count = updateData((data) => {
     let archived = 0;
     data.meterReadings = data.meterReadings.map((r) => {
-      if (!r.archived && r.billedInBillId && r.readingDate < cutoff) {
+      if (!r.archived && r.billedInBillId && readingTime(r.readingDate) < cutoff) {
         archived++;
         return { ...r, archived: true };
       }
@@ -481,8 +474,18 @@ function runAutoArchive() {
   }
 }
 
+function runDailyBackup() {
+  try {
+    const file = backupDataFile();
+    if (file) console.log(`[scheduler] Daily backup saved to ${file}`);
+  } catch (err) {
+    console.error("[scheduler] Daily backup failed:", err);
+  }
+}
+
 async function tick() {
   try {
+    runDailyBackup();
     await runAutoReadings();
     await runTimeSync();
     await runNightRateSync();

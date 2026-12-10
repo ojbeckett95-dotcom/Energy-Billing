@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Settings, Wifi, Info, Clock, RefreshCw, CalendarDays, Mail, Save, FolderOpen, FolderSearch, Network, Archive, RotateCcw, ShieldCheck } from "lucide-react";
+import { Settings, Wifi, Info, Clock, RefreshCw, CalendarDays, Mail, Save, FolderOpen, FolderSearch, Network, Archive, RotateCcw, ShieldCheck, Download, Upload, DatabaseBackup } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import { toast } from "sonner";
 import { formatDate, formatDateTime } from "@/lib/format-date";
@@ -35,6 +35,9 @@ export default function SystemSettingsPage() {
   const [archiving, setArchiving] = useState(false);
   const [archiveResult, setArchiveResult] = useState<{ archived: number; archiveFile: string } | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const [backups, setBackups] = useState<{ folder: string; kept: number; backups: Array<{ name: string; size: number; createdAt: string }> } | null>(null);
+  const [backingUp, setBackingUp] = useState(false);
+  const [importing, setImporting] = useState(false);
 
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -43,6 +46,7 @@ export default function SystemSettingsPage() {
   const [changingPassword, setChangingPassword] = useState(false);
 
   useEffect(() => {
+    void loadBackups();
     fetch("/api/scheduler-settings")
       .then(r => r.json())
       .then(s => setScheduler(prev => ({ ...prev, ...s })));
@@ -133,6 +137,57 @@ export default function SystemSettingsPage() {
       toast.error("Archive request failed");
     } finally {
       setArchiving(false);
+    }
+  }
+
+  async function loadBackups() {
+    const r = await fetch("/api/data/backups");
+    if (r.ok) setBackups(await r.json());
+  }
+
+  async function backupNow() {
+    setBackingUp(true);
+    try {
+      const r = await fetch("/api/data/backups", { method: "POST" });
+      const data = await r.json();
+      if (!r.ok) { toast.error(data.error ?? "Backup failed"); return; }
+      setBackups(data);
+      toast.success("Backup saved");
+    } catch {
+      toast.error("Backup request failed");
+    } finally {
+      setBackingUp(false);
+    }
+  }
+
+  async function exportAll() {
+    try {
+      const r = await fetch("/api/data/export");
+      if (!r.ok) { toast.error("Export failed"); return; }
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `energy-billing-export-${new Date().toISOString().substring(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      toast.error("Export request failed");
+    }
+  }
+
+  async function importAll(file: File) {
+    if (!confirm(`Replace ALL customers, meters, tariffs, readings, bills and settings with the contents of "${file.name}"?\n\nThe current data is backed up first. Your login password is not changed.`)) return;
+    setImporting(true);
+    try {
+      const r = await fetch("/api/data/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: await file.text() });
+      const data = await r.json();
+      if (!r.ok) { toast.error(data.error ?? "Import failed"); return; }
+      toast.success(`Imported ${data.counts.customers} customers, ${data.counts.meterReadings} readings and ${data.counts.bills} bills`);
+      setTimeout(() => window.location.reload(), 1000);
+    } catch {
+      toast.error("Import request failed");
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -506,6 +561,7 @@ export default function SystemSettingsPage() {
           <p className="text-xs text-slate-500 mb-4">
             Move readings older than a set number of months out of the main data file and into a separate
             archive file (<code className="font-mono">readings-archive.json</code>) in the same data directory.
+            Only billed readings are moved; each meter keeps the reading its next bill starts from.
             Archived readings are preserved and can be inspected manually — nothing is deleted.
           </p>
           <div className="mb-4">
@@ -539,6 +595,51 @@ export default function SystemSettingsPage() {
                 : <>{archiveResult.archived} reading{archiveResult.archived !== 1 ? "s" : ""} moved to <code className="font-mono">{archiveResult.archiveFile}</code></>}
             </div>
           )}
+
+          <div className="border-t border-slate-100 mt-6 pt-5">
+            <h3 className="text-xs font-semibold text-slate-700 mb-2 flex items-center gap-2">
+              <DatabaseBackup className="w-3.5 h-3.5" /> Backups
+            </h3>
+            <p className="text-xs text-slate-500 mb-3">
+              A copy of <code className="font-mono">app-data.json</code> is saved once a day while the app is running
+              {backups && <> to <code className="font-mono break-all">{backups.folder}</code></>}, keeping the
+              last {backups?.kept ?? 14} days. Export saves all data (except the login password) to a file you choose.
+              Import replaces all data with an exported or backup file, after backing up the current data.
+            </p>
+            {backups && (
+              <p className="text-xs text-slate-500 mb-3">
+                {backups.backups.length === 0
+                  ? "No backups yet."
+                  : <>Latest backup: <code className="font-mono">{backups.backups[0].name}</code> ({formatDateTime(backups.backups[0].createdAt)}), {backups.backups.length} in total.</>}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={backupNow}
+                disabled={backingUp}
+                className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-medium rounded-lg transition-colors"
+              >
+                <DatabaseBackup className="w-3.5 h-3.5" />
+                {backingUp ? "Backing up…" : "Back Up Now"}
+              </button>
+              <button
+                onClick={exportAll}
+                className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-800 text-white text-xs font-medium rounded-lg transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" /> Export Data
+              </button>
+              <label className={`flex items-center gap-2 px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg transition-colors cursor-pointer ${importing ? "opacity-40 pointer-events-none" : ""}`}>
+                <Upload className="w-3.5 h-3.5" />
+                {importing ? "Importing…" : "Import Data…"}
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void importAll(f); }}
+                />
+              </label>
+            </div>
+          </div>
         </div>
 
         {/* Security / Change Password */}

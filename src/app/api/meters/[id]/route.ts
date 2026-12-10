@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, writeData, updateData } from "@/lib/db";
+import { readData, updateData } from "@/lib/db";
 import { normalizeMeterInput, recordOffsetChange, registerKey, offsetKey, TARIFF_NUMBERS } from "@/lib/meter-offsets";
 
 export async function GET(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -36,15 +36,16 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 
 export async function DELETE(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const data = readData();
-  const hasReadings = data.meterReadings.some((r) => r.meterId === id);
+  const hasReadings = updateData((data) => {
+    if (data.meterReadings.some((r) => r.meterId === id)) return true;
+    data.meters = data.meters.filter((m) => m.id !== id);
+    return false;
+  });
   if (hasReadings) {
     return NextResponse.json(
       { error: "Cannot delete meter: readings exist for it. Delete the readings first." },
       { status: 409 }
     );
   }
-  data.meters = data.meters.filter((m) => m.id !== id);
-  writeData(data);
   return NextResponse.json({ success: true });
 }

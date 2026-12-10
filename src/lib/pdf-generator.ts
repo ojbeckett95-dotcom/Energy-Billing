@@ -315,10 +315,13 @@ export async function generateBillPDF(
     }
     y -= 22;
 
-    const billingDays = bill.billingPeriodStart === bill.billingPeriodEnd ? (bill.standingCharge > 0 ? 1 : 0) : Math.ceil(
-      (new Date(bill.billingPeriodEnd).getTime() - new Date(bill.billingPeriodStart).getTime()) /
-        (1000 * 60 * 60 * 24)
-    );
+    // From the charge, since a bill after a same-day bill charges one day fewer than its period
+    const billingDays = tariff.standingChargePerDay > 0
+      ? Math.round(bill.standingCharge / tariff.standingChargePerDay)
+      : bill.billingPeriodStart === bill.billingPeriodEnd ? 0 : Math.ceil(
+        (new Date(bill.billingPeriodEnd).getTime() - new Date(bill.billingPeriodStart).getTime()) /
+          (1000 * 60 * 60 * 24)
+      );
 
     const chargeRows = [
       ...enabledTariffs.map(t => [`${t.label} Energy`, `${t.usage.toFixed(2)} kWh`, `£${t.rate.toFixed(6)}/kWh`, formatCurrency(t.cost)]),

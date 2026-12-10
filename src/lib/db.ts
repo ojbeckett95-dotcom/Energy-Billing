@@ -1,7 +1,8 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import type { AppData, AuthSettings, BrandingSettings, EmailSettings, MeterReading, SchedulerSettings, BillSegment } from "./types";
+import { compareReadingDates, readingDateWithin, readingTime, serverDate, toServerReadingDate } from "./reading-dates";
+import type { AppData, AuthSettings, Bill, BrandingSettings, EmailSettings, MeterReading, SchedulerSettings, BillSegment } from "./types";
 
 
 const DATA_DIR = process.env.DATA_DIR ?? path.join(process.cwd(), "data");
@@ -131,13 +132,23 @@ export function readData(): AppData {
     quarantine(new Error("data file does not contain a JSON object"));
   }
 
+  return normalizeData(parsed);
+}
+
+/** Stores the reading date in server time (older readings were saved in UTC, or in local time without an offset). */
+function toServerReadingTime(r: MeterReading): MeterReading {
+  const readingDate = typeof r.readingDate === "string" ? toServerReadingDate(r.readingDate) : undefined;
+  return readingDate && readingDate !== r.readingDate ? { ...r, readingDate } : r;
+}
+
+/** Fills in defaults for any keys missing from a parsed data file. */
+function normalizeData(parsed: Partial<AppData>): AppData {
   const defaults = makeDefaultData();
-  // Merge with defaults to handle any missing keys
   return {
     customers: parsed.customers ?? [],
     meters: parsed.meters ?? [],
     tariffRates: parsed.tariffRates ?? [],
-    meterReadings: parsed.meterReadings ?? [],
+    meterReadings: (parsed.meterReadings ?? []).map(toServerReadingTime),
     bills: parsed.bills ?? [],
     customerTariffSchedules: parsed.customerTariffSchedules ?? [],
     branding: { ...defaults.branding, ...(parsed.branding ?? {}) },
@@ -211,6 +222,25 @@ function acquireLock(): () => void {
   }
 }
 
+/** Removes readings' links to bills that are being deleted. A reading that is still another
+ *  bill's opening or closing reading is linked to that bill instead, so it stays protected
+ *  from editing, deletion and scheduler replacement. */
+export function unlinkDeletedBills(data: AppData, deletedIds: ReadonlySet<string>): void {
+  const endpointBill = new Map<string, string>();
+  for (const b of data.bills) {
+    if (deletedIds.has(b.id)) continue;
+    endpointBill.set(b.openingReadingId, b.id);
+    endpointBill.set(b.closingReadingId, b.id);
+  }
+  data.meterReadings = data.meterReadings.map((r) => {
+    if (!r.billedInBillId || !deletedIds.has(r.billedInBillId)) return r;
+    const keep = endpointBill.get(r.id);
+    if (keep) return { ...r, billedInBillId: keep };
+    const { billedInBillId: _, ...rest } = r;
+    return rest;
+  });
+}
+
 export function generateId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
@@ -252,6 +282,118 @@ export function saveBillPDFToFile(billId: string, pdfBytes: Uint8Array, storageP
   return filePath;
 }
 
+// ── Backups ──────────────────────────────────────────────────────────────────
+
+export const BACKUP_DIR = path.join(DATA_DIR, "backups");
+export const DAILY_BACKUPS_KEPT = 14;
+const DAILY_BACKUP_RE = /^app-data-(\d{4}-\d{2}-\d{2})\.json$/;
+
+export interface BackupInfo { name: string; size: number; createdAt: string }
+
+function localDateStr(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function copyDataFileTo(target: string): void {
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const tmp = `${target}.tmp`;
+  fs.copyFileSync(DATA_FILE, tmp);
+  fs.renameSync(tmp, target);
+}
+
+/** Copies app-data.json to backups/app-data-YYYY-MM-DD.json unless today's copy exists
+ *  (or `force`), then deletes daily copies beyond the newest DAILY_BACKUPS_KEPT.
+ *  Returns the backup's path, or null when nothing was written. */
+export function backupDataFile(now = new Date(), force = false): string | null {
+  if (!fs.existsSync(DATA_FILE)) return null;
+  const target = path.join(BACKUP_DIR, `app-data-${localDateStr(now)}.json`);
+  if (!force && fs.existsSync(target)) return null;
+  const release = acquireLock();
+  try {
+    copyDataFileTo(target);
+  } finally {
+    release();
+  }
+  const daily = fs.readdirSync(BACKUP_DIR).filter((f) => DAILY_BACKUP_RE.test(f)).sort();
+  for (const old of daily.slice(0, Math.max(0, daily.length - DAILY_BACKUPS_KEPT))) {
+    try { fs.unlinkSync(path.join(BACKUP_DIR, old)); } catch { /* best effort */ }
+  }
+  return target;
+}
+
+/** Backups in the backups folder, newest first. */
+export function listBackups(): BackupInfo[] {
+  if (!fs.existsSync(BACKUP_DIR)) return [];
+  return fs.readdirSync(BACKUP_DIR)
+    .filter((f) => f.endsWith(".json"))
+    .map((name) => {
+      const stat = fs.statSync(path.join(BACKUP_DIR, name));
+      return { name, size: stat.size, createdAt: stat.mtime.toISOString() };
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+const IMPORT_ARRAY_KEYS = ["customers", "meters", "tariffRates", "meterReadings", "bills", "customerTariffSchedules"] as const;
+
+/** Fields the pages and billing code read without checking, per list. */
+const IMPORT_REQUIRED_FIELDS: Partial<Record<(typeof IMPORT_ARRAY_KEYS)[number], Record<string, "string" | "number">>> = {
+  meterReadings: { customerId: "string", readingDate: "string" },
+  bills: { customerId: "string", status: "string", generatedAt: "string", billingPeriodEnd: "string", total: "number" },
+};
+
+/** The data file's contents for export, without the login password hash and session secret. */
+export function exportData(): Omit<AppData, "authSettings"> {
+  const { authSettings: _, ...rest } = readData();
+  return rest;
+}
+
+/** Replaces all data with an exported/backup file's contents. The current data is first
+ *  copied to backups/app-data-before-import-<time>.json, and the current login password
+ *  and session are kept, so the import cannot lock anyone out. */
+export function importData(raw: unknown): { counts: Record<string, number>; backupFile: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("The file does not contain Energy Billing data");
+  }
+  const parsed = raw as Record<string, unknown>;
+  if (!Array.isArray(parsed.customers) || !Array.isArray(parsed.meterReadings)) {
+    throw new Error("The file does not contain Energy Billing data (no customers or meter readings)");
+  }
+  for (const key of IMPORT_ARRAY_KEYS) {
+    if (parsed[key] !== undefined && !Array.isArray(parsed[key])) throw new Error(`"${key}" must be a list`);
+    const required = { id: "string", ...IMPORT_REQUIRED_FIELDS[key] };
+    ((parsed[key] ?? []) as unknown[]).forEach((item, i) => {
+      const entry = item as Record<string, unknown> | null;
+      const bad = !entry || typeof entry !== "object" || Array.isArray(entry)
+        || Object.entries(required).some(([field, type]) => typeof entry[field] !== type);
+      if (bad) throw new Error(`"${key}" entry ${i + 1} is missing required fields`);
+    });
+  }
+
+  ensureDataDir();
+  const release = acquireLock();
+  try {
+    const current = readData();
+    const backupFile = path.join(BACKUP_DIR, `app-data-before-import-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
+    if (fs.existsSync(DATA_FILE)) copyDataFileTo(backupFile);
+    const imported = normalizeData(parsed as Partial<AppData>);
+    imported.authSettings = current.authSettings;
+    // PDF download and bill deletion use pdfFilePath directly, so only keep paths this app
+    // could have written (<storage dir>/<bill id>.pdf); other bills fall back to pdfBase64.
+    for (const bill of imported.bills) {
+      if (bill.pdfFilePath && (!path.isAbsolute(bill.pdfFilePath) || path.basename(bill.pdfFilePath) !== `${bill.id}.pdf`)) {
+        delete bill.pdfFilePath;
+      }
+    }
+    writeData(imported);
+    return {
+      counts: Object.fromEntries(IMPORT_ARRAY_KEYS.map((k) => [k, imported[k].length])),
+      backupFile,
+    };
+  } finally {
+    release();
+  }
+}
+
 const ARCHIVE_FILE = path.join(DATA_DIR, "readings-archive.json");
 
 /** Moves readings older than `months` months to a separate archive file.
@@ -261,30 +403,80 @@ export function archiveOldReadings(months: number): { archived: number; archiveF
 
   const cutoff = new Date();
   cutoff.setMonth(cutoff.getMonth() - months);
-  const cutoffStr = cutoff.toISOString().substring(0, 10);
+  const cutoffStr = serverDate(cutoff);
 
-  const data = readData();
-  const toArchive = data.meterReadings.filter(r => r.readingDate.substring(0, 10) < cutoffStr);
-  const toKeep   = data.meterReadings.filter(r => r.readingDate.substring(0, 10) >= cutoffStr);
+  return updateData((data) => {
+    // Only readings before the latest bill closing reading of their customer's meter are archived: it opens
+    // the next bill, and later ones are unbilled (and may mark tariff changes for that bill).
+    const billedBefore = new Map<string, number>();
+    for (const key of new Set(data.bills.flatMap(b => b.meterId ? [JSON.stringify([b.customerId, b.meterId])] : []))) {
+      const [customerId, meterId] = JSON.parse(key) as [string, string];
+      const closingId = nextBillStart(data, customerId, meterId, []).latestBill?.closingReadingId;
+      const closing = data.meterReadings.find(r => r.id === closingId);
+      if (closing) billedBefore.set(key, readingTime(closing.readingDate));
+    }
+    const archivable = (r: MeterReading) => r.readingDate.substring(0, 10) < cutoffStr && r.meterId !== undefined
+      && readingTime(r.readingDate) < (billedBefore.get(JSON.stringify([r.customerId, r.meterId])) ?? -Infinity);
+    const toArchive = data.meterReadings.filter(archivable);
+    const toKeep   = data.meterReadings.filter(r => !archivable(r));
 
-  if (toArchive.length === 0) return { archived: 0, archiveFile: ARCHIVE_FILE };
+    if (toArchive.length === 0) return { archived: 0, archiveFile: ARCHIVE_FILE };
 
-  // Load existing archive and deduplicate by id
-  let existing: MeterReading[] = [];
-  if (fs.existsSync(ARCHIVE_FILE)) {
-    try { existing = JSON.parse(fs.readFileSync(ARCHIVE_FILE, "utf-8")); } catch { /* ignore */ }
-  }
-  const existingIds = new Set(existing.map(r => r.id));
-  const newEntries  = toArchive.filter(r => !existingIds.has(r.id));
+    // Load existing archive and deduplicate by id
+    let existing: MeterReading[] = [];
+    if (fs.existsSync(ARCHIVE_FILE)) {
+      try { existing = JSON.parse(fs.readFileSync(ARCHIVE_FILE, "utf-8")); } catch { /* ignore */ }
+    }
+    const existingIds = new Set(existing.map(r => r.id));
+    const newEntries  = toArchive.filter(r => !existingIds.has(r.id));
 
-  const archiveTmp = `${ARCHIVE_FILE}.tmp`;
-  fs.writeFileSync(archiveTmp, JSON.stringify([...existing, ...newEntries], null, 2), "utf-8");
-  fs.renameSync(archiveTmp, ARCHIVE_FILE);
+    const archiveTmp = `${ARCHIVE_FILE}.tmp`;
+    fs.writeFileSync(archiveTmp, JSON.stringify([...existing, ...newEntries], null, 2), "utf-8");
+    fs.renameSync(archiveTmp, ARCHIVE_FILE);
 
-  data.meterReadings = toKeep;
-  writeData(data);
+    data.meterReadings = toKeep;
 
-  return { archived: newEntries.length, archiveFile: ARCHIVE_FILE };
+    return { archived: newEntries.length, archiveFile: ARCHIVE_FILE };
+  });
+}
+
+/** Where the meter's next bill starts. The opening reading is the latest bill closing reading
+ *  (or the meter's first reading); standing charges are already paid up to `standingFrom`, the
+ *  latest bill end date, which a standing-charge-only bill moves past that reading.
+ *  `meterReadings` are the meter's readings, oldest first. */
+export function nextBillStart(
+  data: AppData,
+  customerId: string,
+  meterId: string,
+  meterReadings: MeterReading[],
+): { latestBill?: Bill; openingReading: MeterReading; standingFrom?: string } {
+  const closingTime = (b: Bill) => readingTime(data.meterReadings.find(r => r.id === b.closingReadingId)?.readingDate ?? "");
+  const bills = data.bills.filter(b => b.customerId === customerId && b.meterId === meterId);
+  const latestBill = [...bills]
+    .sort((a, b) => closingTime(b) - closingTime(a)
+      || b.billingPeriodEnd.localeCompare(a.billingPeriodEnd)
+      || b.generatedAt.localeCompare(a.generatedAt))[0];
+  const closing = latestBill && data.meterReadings.find(r => r.id === latestBill.closingReadingId);
+  const standingFrom = bills.length
+    ? bills.map(b => b.billingPeriodEnd.substring(0, 10)).sort().at(-1)
+    : undefined;
+  return { latestBill, openingReading: closing ?? meterReadings[0], standingFrom };
+}
+
+/** A same-day bill charges its day, so the bill that opens at its closing reading on that day
+ *  starts counting standing-charge days from the next day. Older same-day bills charged no
+ *  day, unless an earlier same-day bill that day already had. */
+export function firstDayAlreadyCharged(
+  data: AppData,
+  openingReadingId: string,
+  billingPeriodStart: string,
+  seen: Set<string> = new Set(),
+): boolean {
+  const prev = data.bills.find(b => b.closingReadingId === openingReadingId && !seen.has(b.id)
+    && b.billingPeriodStart === b.billingPeriodEnd && b.billingPeriodEnd === billingPeriodStart);
+  if (!prev) return false;
+  seen.add(prev.id);
+  return prev.standingCharge > 0 || firstDayAlreadyCharged(data, prev.openingReadingId, billingPeriodStart, seen);
 }
 
 /** Returns the tariff rate ID active for a customer on a given date (YYYY-MM-DD).
@@ -329,6 +521,7 @@ export function calculateSegmentedBill(
   closingReading: MeterReading,
   data: AppData,
   tariffOverrideId?: string,
+  standingFrom?: string,
 ): BillingSegmentResult | { error: string } {
   if (openingReading.id === closingReading.id) {
     return { error: "Opening and closing readings are the same" };
@@ -339,8 +532,8 @@ export function calculateSegmentedBill(
   const scopeMeterId = meterId ?? (openingReading.meterId === closingReading.meterId ? openingReading.meterId : undefined);
   const meterReadings = data.meterReadings
     .filter(r => r.meterId === scopeMeterId && (scopeMeterId !== undefined || r.customerId === customerId))
-    .filter(r => r.readingDate >= openingReading.readingDate && r.readingDate <= closingReading.readingDate)
-    .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
+    .filter(r => readingDateWithin(r.readingDate, openingReading.readingDate, closingReading.readingDate))
+    .sort((a, b) => compareReadingDates(a.readingDate, b.readingDate));
 
   // Tariff schedule changes within the billing period (none when a tariff is forced)
   const changes = tariffOverrideId ? [] : data.customerTariffSchedules
@@ -355,6 +548,7 @@ export function calculateSegmentedBill(
   }
   boundaries.push(closingReading);
 
+  let firstDayCharged = firstDayAlreadyCharged(data, openingReading.id, standingFrom ?? billingPeriodStart);
   const segments: BillSegment[] = [];
   let totalT1Usage = 0, totalT2Usage = 0, totalT3Usage = 0, totalT4Usage = 0;
   let totalT1Cost = 0, totalT2Cost = 0, totalT3Cost = 0, totalT4Cost = 0;
@@ -373,10 +567,18 @@ export function calculateSegmentedBill(
     const tariff = data.tariffRates.find(t => t.id === tariffId);
     if (!tariff) return { error: `No tariff plan assigned for period starting ${periodStart}` };
 
+    // Standing charges run from `standingFrom` when given (usage segments still follow the readings).
     // A same-day bill is charged one day; a same-day segment inside a longer bill none.
-    const days = billingPeriodStart === billingPeriodEnd ? 1 : Math.ceil(
-      (new Date(periodEnd).getTime() - new Date(periodStart).getTime()) / (1000 * 60 * 60 * 24),
-    );
+    const chargeFrom = standingFrom === undefined ? periodStart
+      : i === 0 || standingFrom > periodStart ? standingFrom : periodStart;
+    let days = Math.max(0, Math.ceil(
+      (new Date(periodEnd).getTime() - new Date(chargeFrom).getTime()) / (1000 * 60 * 60 * 24),
+    ));
+    if (billingPeriodStart === billingPeriodEnd && chargeFrom === billingPeriodStart) days = 1;
+    if (firstDayCharged && days > 0) {
+      days--;
+      firstDayCharged = false;
+    }
     let sT1Usage = 0, sT2Usage = 0, sT3Usage = 0, sT4Usage = 0;
 
     if (segOpening.id !== segClosing.id) {

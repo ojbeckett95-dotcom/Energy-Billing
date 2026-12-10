@@ -9,6 +9,7 @@ const nextConfig: NextConfig = {
   output: "standalone",
   env: {
     NEXT_PUBLIC_APP_VERSION: version,
+    NEXT_PUBLIC_APP_BUILD: process.env.EB_BUILD_ID ?? "",
   },
   // Use a separate dist dir for production builds so `next build` doesn't
   // conflict with the running `next dev` (Turbopack) cache in .next/

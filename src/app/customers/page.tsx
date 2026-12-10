@@ -93,7 +93,7 @@ export default function CustomersPage() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               customerId: created.id,
-              readingDate: new Date(initialReading.date).toISOString(),
+              readingDate: initialReading.date,
               tariff1Kwh: parseFloat(initialReading.t1Kwh),
               tariff2Kwh: parseFloat(initialReading.t2Kwh),
               readMethod: "manual",
@@ -114,7 +114,12 @@ export default function CustomersPage() {
 
   async function remove(id: string) {
     if (!confirm("Delete this customer?")) return;
-    await fetch(`/api/customers/${id}`, { method: "DELETE" });
+    const r = await fetch(`/api/customers/${id}`, { method: "DELETE" });
+    if (!r.ok) {
+      const e = await r.json();
+      toast.error(e.error ?? "Failed to delete customer");
+      return;
+    }
     toast.success("Customer deleted");
     load();
   }

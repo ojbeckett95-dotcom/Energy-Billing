@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, writeData } from "@/lib/db";
+import { readData, updateData } from "@/lib/db";
 import type { BrandingSettings } from "@/lib/types";
 
 export async function GET() {
@@ -9,8 +9,9 @@ export async function GET() {
 
 export async function PUT(req: NextRequest) {
   const body = await req.json() as Partial<BrandingSettings>;
-  const data = readData();
-  data.branding = { ...data.branding, ...body };
-  writeData(data);
-  return NextResponse.json(data.branding);
+  const branding = updateData((data) => {
+    data.branding = { ...data.branding, ...body };
+    return data.branding;
+  });
+  return NextResponse.json(branding);
 }

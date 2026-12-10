@@ -1,18 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, writeData, updateData, generateId } from "@/lib/db";
+import { readData, updateData, generateId } from "@/lib/db";
 import { parseBody, readingInputSchema, readingsPatchSchema, idListSchema } from "@/lib/validation";
-import type { MeterReading } from "@/lib/types";
+import type { AppData, MeterReading } from "@/lib/types";
 import { applyMeterOffsets } from "@/lib/meter-offsets";
+import { compareReadingDates, readingDateWithin } from "@/lib/reading-dates";
 
-export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const customerId = searchParams.get("customerId");
-  const meterId = searchParams.get("meterId");
-  const showArchived = searchParams.get("archived") === "true";
-  const data = readData();
-
-  // Repair: mark any readings that should have billedInBillId but don't (e.g. due to
-  // a race condition between the API server and the scheduler writing the JSON file).
+/** Marks readings that fall inside a bill's period but lost their billedInBillId (e.g. due to
+ *  a race between the API server and the scheduler writing the JSON file). Returns whether
+ *  anything changed. */
+function repairBilledLinks(data: AppData): boolean {
   const readingDateMap = new Map(data.meterReadings.map(r => [r.id, r.readingDate]));
   let repaired = false;
   data.meterReadings = data.meterReadings.map(r => {
@@ -23,14 +19,23 @@ export async function GET(req: NextRequest) {
       const openDate = readingDateMap.get(bill.openingReadingId);
       const closeDate = readingDateMap.get(bill.closingReadingId);
       if (!openDate || !closeDate) continue;
-      if (r.readingDate >= openDate && r.readingDate <= closeDate) {
+      if (readingDateWithin(r.readingDate, openDate, closeDate)) {
         repaired = true;
         return { ...r, billedInBillId: bill.id };
       }
     }
     return r;
   });
-  if (repaired) writeData(data);
+  return repaired;
+}
+
+export async function GET(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  const customerId = searchParams.get("customerId");
+  const meterId = searchParams.get("meterId");
+  const showArchived = searchParams.get("archived") === "true";
+  let data = readData();
+  if (repairBilledLinks(data)) data = updateData((fresh) => { repairBilledLinks(fresh); return fresh; });
 
   let readings = data.meterReadings;
 
@@ -46,7 +51,7 @@ export async function GET(req: NextRequest) {
   } else if (customerId) {
     readings = readings.filter((r) => r.customerId === customerId);
   }
-  return NextResponse.json(readings.sort((a, b) => b.readingDate.localeCompare(a.readingDate)));
+  return NextResponse.json(readings.sort((a, b) => compareReadingDates(b.readingDate, a.readingDate)));
 }
 
 export async function POST(req: NextRequest) {

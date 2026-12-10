@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { readData } from "@/lib/db";
+import { mergeMeterFailures } from "@/lib/readings";
 
 export async function GET() {
   const data = readData();
@@ -38,10 +39,8 @@ export async function GET() {
     return { label, revenue };
   });
 
-  // Recent meter reading failures (last 10)
-  const recentFailures = (data.meterReadingFailures ?? [])
-    .slice(-10)
-    .reverse();
+  // Meters whose latest poll failed, one entry each, most recent first
+  const recentFailures = mergeMeterFailures(data.meterReadingFailures ?? [], [], [], "").reverse();
 
   return NextResponse.json({
     totalCustomers,

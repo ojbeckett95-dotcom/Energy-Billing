@@ -92,7 +92,9 @@ export function rotateSessionSecret(): string {
   updateData((data) => {
     data.authSettings = { ...data.authSettings, sessionSecret: secret };
   });
-  return secret;
+  // A secret from the environment (the desktop app) is fixed until the server restarts, and the
+  // middleware checks it, so new sessions must keep using it; the new secret applies after restart.
+  return process.env.SESSION_SECRET ?? secret;
 }
 
 // ── Route guard ───────────────────────────────────────────────────────────────

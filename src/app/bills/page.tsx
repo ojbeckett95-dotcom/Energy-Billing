@@ -5,6 +5,7 @@ import { Plus, FileText, Send, Download, Trash2, Eye, CheckCircle, Clock, Refres
 import AppShell from "@/components/AppShell";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/format-date";
+import { compareReadingDates } from "@/lib/reading-dates";
 import type { Bill, Customer, TariffRate, MeterReading, CustomerTariffSchedule, Meter } from "@/lib/types";
 
 const statusColors: Record<string, { bg: string; text: string; icon: React.ElementType }> = {
@@ -75,7 +76,7 @@ export default function BillsPage() {
 
   const customerReadings = readings
     .filter(r => r.customerId === form.customerId && (!form.meterId || r.meterId === form.meterId))
-    .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
+    .sort((a, b) => compareReadingDates(a.readingDate, b.readingDate));
 
   // Opening reading options: readings within [billingPeriodStart, billingPeriodEnd]
   const openingReadingOptions = customerReadings.filter(r => {
@@ -457,7 +458,7 @@ export default function BillsPage() {
                       const autoMeterId = custMeters.length === 1 ? custMeters[0].id : "";
                       const custReadings = readings
                         .filter(r => r.customerId === cid && (!autoMeterId || r.meterId === autoMeterId))
-                        .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
+                        .sort((a, b) => compareReadingDates(a.readingDate, b.readingDate));
                       const latestBill = bills
                         .filter(b => b.customerId === cid && (!autoMeterId || b.meterId === autoMeterId))
                         .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd) || b.generatedAt.localeCompare(a.generatedAt))[0];
@@ -503,7 +504,7 @@ export default function BillsPage() {
                         const mid = e.target.value;
                         const meterReadings = readings
                           .filter(r => r.customerId === form.customerId && (!mid || r.meterId === mid))
-                          .sort((a, b) => a.readingDate.localeCompare(b.readingDate));
+                          .sort((a, b) => compareReadingDates(a.readingDate, b.readingDate));
                         const latestBill = bills
                           .filter(b => b.customerId === form.customerId && (!mid || b.meterId === mid))
                           .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd) || b.generatedAt.localeCompare(a.generatedAt))[0];
