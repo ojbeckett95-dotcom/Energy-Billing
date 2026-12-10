@@ -223,6 +223,15 @@ describe("archiveOldReadings", () => {
     expect(readData().meterReadings.map(r => r.id)).toEqual(["r1", "r2", "r3"]);
   });
 
+  it("keeps a former customer's closing reading after the meter is reassigned and billed", () => {
+    const data = seedReadings([reading("r1", isoMonthsAgo(12)), reading("r2", isoMonthsAgo(9))], "r2");
+    data.meterReadings.push({ ...reading("r3", isoMonthsAgo(8)), customerId: "c2" }, { ...reading("r4", isoMonthsAgo(6)), customerId: "c2" });
+    data.bills.push({ ...bill("b2", "r3", "r4"), customerId: "c2" });
+    writeData(data);
+    expect(archiveOldReadings(3).archived).toBe(2);
+    expect(readData().meterReadings.map(r => r.id)).toEqual(["r2", "r4"]);
+  });
+
   it("recovers from a corrupt archive file by rewriting it", () => {
     fs.writeFileSync(ARCHIVE_FILE, "not json", "utf-8");
     seedReadings([reading("old", isoMonthsAgo(6)), reading("recent", isoMonthsAgo(1))], "recent");

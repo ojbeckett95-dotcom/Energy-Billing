@@ -406,17 +406,17 @@ export function archiveOldReadings(months: number): { archived: number; archiveF
   const cutoffStr = serverDate(cutoff);
 
   return updateData((data) => {
-    // Only readings before each meter's latest bill closing reading are archived: that reading opens
+    // Only readings before the latest bill closing reading of their customer's meter are archived: it opens
     // the next bill, and later ones are unbilled (and may mark tariff changes for that bill).
     const billedBefore = new Map<string, number>();
     for (const key of new Set(data.bills.flatMap(b => b.meterId ? [JSON.stringify([b.customerId, b.meterId])] : []))) {
       const [customerId, meterId] = JSON.parse(key) as [string, string];
       const closingId = nextBillStart(data, customerId, meterId, []).latestBill?.closingReadingId;
       const closing = data.meterReadings.find(r => r.id === closingId);
-      if (closing) billedBefore.set(meterId, Math.max(billedBefore.get(meterId) ?? -Infinity, readingTime(closing.readingDate)));
+      if (closing) billedBefore.set(key, readingTime(closing.readingDate));
     }
-    const archivable = (r: MeterReading) => r.readingDate.substring(0, 10) < cutoffStr
-      && r.meterId !== undefined && readingTime(r.readingDate) < (billedBefore.get(r.meterId) ?? -Infinity);
+    const archivable = (r: MeterReading) => r.readingDate.substring(0, 10) < cutoffStr && r.meterId !== undefined
+      && readingTime(r.readingDate) < (billedBefore.get(JSON.stringify([r.customerId, r.meterId])) ?? -Infinity);
     const toArchive = data.meterReadings.filter(archivable);
     const toKeep   = data.meterReadings.filter(r => !archivable(r));
 
