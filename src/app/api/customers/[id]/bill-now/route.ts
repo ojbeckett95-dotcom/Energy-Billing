@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill, firstDayAlreadyCharged } from "@/lib/db";
+import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill, firstDayAlreadyCharged, nextBillStart } from "@/lib/db";
 import { generateBillPDF } from "@/lib/pdf-generator";
 import type { Bill } from "@/lib/types";
 import { compareReadingDates, readingDateWithin, serverDate } from "@/lib/reading-dates";
@@ -28,13 +28,7 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
       continue;
     }
 
-    const latestBill = data.bills
-      .filter((b) => b.customerId === id && b.meterId === meter.id)
-      .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd) || b.generatedAt.localeCompare(a.generatedAt))[0];
-
-    const openingReading = latestBill
-      ? (data.meterReadings.find((r) => r.id === latestBill.closingReadingId) ?? meterReadings[0])
-      : meterReadings[0];
+    const { latestBill, openingReading, billingPeriodStart: nextStart } = nextBillStart(data, id, meter.id, meterReadings);
 
     const closingReading = meterReadings[meterReadings.length - 1];
 
@@ -51,7 +45,7 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
         continue;
       }
     } else {
-      billingPeriodStart = openingReading.readingDate.substring(0, 10);
+      billingPeriodStart = nextStart;
       billingPeriodEnd = closingReading.readingDate.substring(0, 10);
     }
 

@@ -1,7 +1,7 @@
 // Background scheduler: auto meter readings + auto billing
 // Run with: bun run scheduler.ts
 
-import { readData, updateData, backupDataFile, generateBillId, generateId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill, firstDayAlreadyCharged } from "./src/lib/db";
+import { readData, updateData, backupDataFile, generateBillId, generateId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill, firstDayAlreadyCharged, nextBillStart } from "./src/lib/db";
 import { readMeterTCP, writeTimeTCP, writeNightRateTCP } from "./src/lib/modbus";
 import { applyMeterOffsets, hasOffsets } from "./src/lib/meter-offsets";
 import { addAutoReading, checkReadingSanity, latestReadingForMeter, mapWithConcurrency, mergeMeterFailures } from "./src/lib/readings";
@@ -286,14 +286,9 @@ async function runAutoBilling() {
           continue;
         }
 
-        // Find latest bill for this specific meter to determine opening reading
-        const latestBill = bills
-          .filter(b => b.customerId === customer.id && b.meterId === meter.id)
-          .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd))[0];
-
-        const openingReading = latestBill
-          ? (meterReadings.find(r => r.id === latestBill.closingReadingId) ?? meterReadingsForBilling[0])
-          : meterReadingsForBilling[0];
+        // The latest bill for this meter gives the opening reading and period start
+        const { latestBill, openingReading, billingPeriodStart: nextStart } =
+          nextBillStart(data, customer.id, meter.id, meterReadingsForBilling);
 
         const closingReading = meterReadingsForBilling[meterReadingsForBilling.length - 1];
 
@@ -311,7 +306,7 @@ async function runAutoBilling() {
           }
           console.log(`[scheduler]   note: ${customer.name}/${meter.name}: no new reading — billing standing charge only`);
         } else {
-          billingPeriodStart = openingReading.readingDate.substring(0, 10);
+          billingPeriodStart = nextStart;
           billingPeriodEnd = closingReading.readingDate.substring(0, 10);
         }
 

@@ -1,8 +1,8 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { compareReadingDates, readingDateWithin, serverDate, toServerReadingDate } from "./reading-dates";
-import type { AppData, AuthSettings, BrandingSettings, EmailSettings, MeterReading, SchedulerSettings, BillSegment } from "./types";
+import { compareReadingDates, readingDateWithin, readingTime, serverDate, toServerReadingDate } from "./reading-dates";
+import type { AppData, AuthSettings, Bill, BrandingSettings, EmailSettings, MeterReading, SchedulerSettings, BillSegment } from "./types";
 
 
 const DATA_DIR = process.env.DATA_DIR ?? path.join(process.cwd(), "data");
@@ -431,6 +431,27 @@ export function archiveOldReadings(months: number): { archived: number; archiveF
 
 /** Returns the tariff rate ID active for a customer on a given date (YYYY-MM-DD).
  *  Looks at per-customer scheduled changes first, falls back to customer.tariffPlanId. */
+/** Where the meter's next bill starts: the closing reading of its latest bill and that bill's
+ *  end date (later than the reading after a standing-charge-only bill), or else the meter's
+ *  first reading and its date. `meterReadings` are the meter's readings, oldest first. */
+export function nextBillStart(
+  data: AppData,
+  customerId: string,
+  meterId: string,
+  meterReadings: MeterReading[],
+): { latestBill?: Bill; openingReading: MeterReading; billingPeriodStart: string } {
+  const closingTime = (b: Bill) => readingTime(data.meterReadings.find(r => r.id === b.closingReadingId)?.readingDate ?? "");
+  const latestBill = data.bills
+    .filter(b => b.customerId === customerId && b.meterId === meterId)
+    .sort((a, b) => b.billingPeriodEnd.localeCompare(a.billingPeriodEnd)
+      || closingTime(b) - closingTime(a)
+      || b.generatedAt.localeCompare(a.generatedAt))[0];
+  const closing = latestBill && data.meterReadings.find(r => r.id === latestBill.closingReadingId);
+  const openingReading = closing ?? meterReadings[0];
+  const billingPeriodStart = closing ? latestBill.billingPeriodEnd.substring(0, 10) : openingReading.readingDate.substring(0, 10);
+  return { latestBill, openingReading, billingPeriodStart };
+}
+
 /** A same-day bill charges its day, so the bill that opens at its closing reading on that day
  *  starts counting standing-charge days from the next day. Older same-day bills charged no
  *  day, unless an earlier same-day bill that day already had. */
