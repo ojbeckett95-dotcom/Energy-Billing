@@ -15,6 +15,7 @@ const {
   createSessionToken,
   verifySessionToken,
   getSessionSecret,
+  rotateSessionSecret,
 } = await import("@/lib/auth-server");
 const { readData, writeData } = await import("@/lib/db");
 
@@ -119,6 +120,26 @@ describe("getSessionSecret", () => {
     data.authSettings = { sessionSecret: "a".repeat(64) };
     writeData(data);
     expect(getSessionSecret()).toBe("a".repeat(64));
+  });
+});
+
+describe("rotateSessionSecret", () => {
+  it("replaces the stored secret", () => {
+    const before = getSessionSecret();
+    const after = rotateSessionSecret();
+    expect(after).not.toBe(before);
+    expect(getSessionSecret()).toBe(after);
+  });
+
+  it("keeps signing with an environment secret, so the new session stays valid until restart", () => {
+    process.env.SESSION_SECRET = "e".repeat(64);
+    try {
+      const secret = rotateSessionSecret();
+      expect(readData().authSettings.sessionSecret).not.toBe("e".repeat(64));
+      expect(verifySessionToken(createSessionToken(secret), getSessionSecret())).toBe(true);
+    } finally {
+      delete process.env.SESSION_SECRET;
+    }
   });
 });
 
