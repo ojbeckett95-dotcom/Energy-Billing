@@ -114,7 +114,12 @@ export default function CustomersPage() {
 
   async function remove(id: string) {
     if (!confirm("Delete this customer?")) return;
-    await fetch(`/api/customers/${id}`, { method: "DELETE" });
+    const r = await fetch(`/api/customers/${id}`, { method: "DELETE" });
+    if (!r.ok) {
+      const e = await r.json();
+      toast.error(e.error ?? "Failed to delete customer");
+      return;
+    }
     toast.success("Customer deleted");
     load();
   }
