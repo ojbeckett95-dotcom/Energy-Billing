@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "@/lib/db";
+import { readData, updateData, generateBillId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill, firstDayAlreadyCharged } from "@/lib/db";
 import { generateBillPDF } from "@/lib/pdf-generator";
 import type { Bill } from "@/lib/types";
 import { compareReadingDates, readingDateWithin, serverDate } from "@/lib/reading-dates";
@@ -69,7 +69,11 @@ export async function POST(_: NextRequest, { params }: { params: Promise<{ id: s
       billTariff = tariff;
       const billingDays = Math.ceil(
         (new Date(billingPeriodEnd).getTime() - new Date(billingPeriodStart).getTime()) / (1000 * 60 * 60 * 24),
-      );
+      ) - (firstDayAlreadyCharged(data, openingReading.id, billingPeriodStart) ? 1 : 0);
+      if (billingDays <= 0) {
+        results.push({ meter: meter.name, error: "No new reading and billing period is 0 days" });
+        continue;
+      }
       const standingCharge = billingDays * tariff.standingChargePerDay;
       const subtotal = standingCharge;
       const vat = subtotal * (tariff.vatRate / 100);

@@ -260,6 +260,27 @@ describe("POST /api/bills", () => {
     expect(bill.standingCharge).toBeCloseTo(0.5);
   });
 
+  it("doesn't charge a same-day bill's day again on the next bill", async () => {
+    seed({
+      meterReadings: [
+        reading("r1", "2025-02-01T08:00:00.000Z", { tariff1Kwh: 100, tariff2Kwh: 50 }),
+        reading("r2", "2025-02-01T18:00:00.000Z", { tariff1Kwh: 120, tariff2Kwh: 55 }),
+        reading("r3", "2025-02-01T20:00:00.000Z", { tariff1Kwh: 125, tariff2Kwh: 56 }),
+        reading("r4", "2025-02-11T12:00:00.000Z", { tariff1Kwh: 200, tariff2Kwh: 70 }),
+      ],
+    });
+    const sameDay = { ...validBody, billingPeriodStart: "2025-02-01", billingPeriodEnd: "2025-02-01" };
+    const first = (await (await POST(postRequest({ ...sameDay, closingReadingId: "r2" }))).json()) as Bill;
+    expect(first.standingCharge).toBeCloseTo(0.5);
+    const second = (await (await POST(postRequest({ ...sameDay, openingReadingId: "r2", closingReadingId: "r3" }))).json()) as Bill;
+    expect(second.tariff1Usage).toBe(5);
+    expect(second.standingCharge).toBe(0);
+    const next = (await (await POST(postRequest({
+      ...validBody, billingPeriodStart: "2025-02-01", billingPeriodEnd: "2025-02-11", openingReadingId: "r3", closingReadingId: "r4",
+    }))).json()) as Bill;
+    expect(next.standingCharge).toBeCloseTo(9 * 0.5);
+  });
+
   it("stores the PDF as base64 when no storage path is configured", async () => {
     const bill = (await (await POST(postRequest(validBody))).json()) as Bill;
     expect(bill.pdfBase64).toBe(Buffer.from([37, 80, 68, 70]).toString("base64"));

@@ -1,7 +1,7 @@
 // Background scheduler: auto meter readings + auto billing
 // Run with: bun run scheduler.ts
 
-import { readData, updateData, backupDataFile, generateBillId, generateId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill } from "./src/lib/db";
+import { readData, updateData, backupDataFile, generateBillId, generateId, getActiveTariffId, saveBillPDFToFile, calculateSegmentedBill, firstDayAlreadyCharged } from "./src/lib/db";
 import { readMeterTCP, writeTimeTCP, writeNightRateTCP } from "./src/lib/modbus";
 import { applyMeterOffsets, hasOffsets } from "./src/lib/meter-offsets";
 import { addAutoReading, checkReadingSanity, latestReadingForMeter, mapWithConcurrency, mergeMeterFailures } from "./src/lib/readings";
@@ -328,7 +328,11 @@ async function runAutoBilling() {
           const billingDays = Math.ceil(
             (new Date(billingPeriodEnd).getTime() - new Date(billingPeriodStart).getTime()) /
               (1000 * 60 * 60 * 24),
-          );
+          ) - (firstDayAlreadyCharged(data, openingReading.id, billingPeriodStart) ? 1 : 0);
+          if (billingDays <= 0) {
+            console.warn(`[scheduler]   skip ${customer.name}/${meter.name}: no new reading and period is 0 days`);
+            continue;
+          }
           const standingCharge = billingDays * tariff.standingChargePerDay;
           const subtotal = standingCharge;
           const vat = subtotal * (tariff.vatRate / 100);

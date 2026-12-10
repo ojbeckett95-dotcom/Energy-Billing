@@ -431,6 +431,22 @@ export function archiveOldReadings(months: number): { archived: number; archiveF
 
 /** Returns the tariff rate ID active for a customer on a given date (YYYY-MM-DD).
  *  Looks at per-customer scheduled changes first, falls back to customer.tariffPlanId. */
+/** A same-day bill charges its day, so the bill that opens at its closing reading on that day
+ *  starts counting standing-charge days from the next day. Older same-day bills charged no
+ *  day, unless an earlier same-day bill that day already had. */
+export function firstDayAlreadyCharged(
+  data: AppData,
+  openingReadingId: string,
+  billingPeriodStart: string,
+  seen: Set<string> = new Set(),
+): boolean {
+  const prev = data.bills.find(b => b.closingReadingId === openingReadingId && !seen.has(b.id)
+    && b.billingPeriodStart === b.billingPeriodEnd && b.billingPeriodEnd === billingPeriodStart);
+  if (!prev) return false;
+  seen.add(prev.id);
+  return prev.standingCharge > 0 || firstDayAlreadyCharged(data, prev.openingReadingId, billingPeriodStart, seen);
+}
+
 export function getActiveTariffId(customerId: string, date: string, data: AppData): string {
   const schedule = data.customerTariffSchedules
     .filter(s => s.customerId === customerId && s.effectiveFrom <= date)
@@ -497,6 +513,7 @@ export function calculateSegmentedBill(
   }
   boundaries.push(closingReading);
 
+  let firstDayCharged = firstDayAlreadyCharged(data, openingReading.id, billingPeriodStart);
   const segments: BillSegment[] = [];
   let totalT1Usage = 0, totalT2Usage = 0, totalT3Usage = 0, totalT4Usage = 0;
   let totalT1Cost = 0, totalT2Cost = 0, totalT3Cost = 0, totalT4Cost = 0;
@@ -516,9 +533,13 @@ export function calculateSegmentedBill(
     if (!tariff) return { error: `No tariff plan assigned for period starting ${periodStart}` };
 
     // A same-day bill is charged one day; a same-day segment inside a longer bill none.
-    const days = billingPeriodStart === billingPeriodEnd ? 1 : Math.ceil(
+    let days = billingPeriodStart === billingPeriodEnd ? 1 : Math.ceil(
       (new Date(periodEnd).getTime() - new Date(periodStart).getTime()) / (1000 * 60 * 60 * 24),
     );
+    if (firstDayCharged && days > 0) {
+      days--;
+      firstDayCharged = false;
+    }
     let sT1Usage = 0, sT2Usage = 0, sT3Usage = 0, sT4Usage = 0;
 
     if (segOpening.id !== segClosing.id) {
