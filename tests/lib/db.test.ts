@@ -162,22 +162,32 @@ describe("saveBillPDFToFile", () => {
 });
 
 describe("archiveOldReadings", () => {
-  function seedReadings(readings: MeterReading[]): AppData {
+  function bill(id: string, opening: string, closing: string) {
+    return {
+      id, customerId: "c1", meterId: "m1", tariffRateId: "t1", billingPeriodStart: "2025-01-01", billingPeriodEnd: "2025-02-01",
+      openingReadingId: opening, closingReadingId: closing, tariff1Usage: 0, tariff2Usage: 0, tariff1Cost: 0, tariff2Cost: 0,
+      standingCharge: 0, subtotal: 0, vat: 0, total: 0, status: "draft" as const, generatedAt: "2025-02-01T00:00:00.000Z",
+    };
+  }
+
+  /** Seeds readings, billed up to `closingId` when given. */
+  function seedReadings(readings: MeterReading[], closingId?: string): AppData {
     const data = structuredClone(readData());
     data.meterReadings = readings;
+    data.bills = closingId ? [bill("b1", readings[0].id, closingId)] : [];
     writeData(data);
     return data;
   }
 
   it("is a no-op when months is zero or negative", () => {
-    seedReadings([reading("r1", isoMonthsAgo(24))]);
+    seedReadings([reading("r1", isoMonthsAgo(24)), reading("r2", isoMonthsAgo(12))], "r2");
     expect(archiveOldReadings(0)).toEqual({ archived: 0, archiveFile: "" });
     expect(archiveOldReadings(-1)).toEqual({ archived: 0, archiveFile: "" });
-    expect(readData().meterReadings).toHaveLength(1);
+    expect(readData().meterReadings).toHaveLength(2);
   });
 
-  it("moves readings older than the cutoff out of the data file", () => {
-    seedReadings([reading("old", isoMonthsAgo(6)), reading("recent", isoMonthsAgo(1))]);
+  it("moves billed readings older than the cutoff out of the data file", () => {
+    seedReadings([reading("old", isoMonthsAgo(6)), reading("recent", isoMonthsAgo(1))], "recent");
     const result = archiveOldReadings(3);
     expect(result.archived).toBe(1);
     expect(result.archiveFile).toBe(ARCHIVE_FILE);
@@ -187,12 +197,12 @@ describe("archiveOldReadings", () => {
 
   it("appends to an existing archive and skips ids already archived", () => {
     fs.writeFileSync(ARCHIVE_FILE, JSON.stringify([reading("old", isoMonthsAgo(6))]), "utf-8");
-    seedReadings([reading("old", isoMonthsAgo(6)), reading("older", isoMonthsAgo(9))]);
+    seedReadings([reading("old", isoMonthsAgo(6)), reading("older", isoMonthsAgo(9)), reading("recent", isoMonthsAgo(1))], "recent");
     const result = archiveOldReadings(3);
     expect(result.archived).toBe(1);
     const archived = JSON.parse(fs.readFileSync(ARCHIVE_FILE, "utf-8")) as MeterReading[];
     expect(archived.map(r => r.id)).toEqual(["old", "older"]);
-    expect(readData().meterReadings).toEqual([]);
+    expect(readData().meterReadings.map(r => r.id)).toEqual(["recent"]);
   });
 
   it("reports nothing archived when all readings are inside the retention window", () => {
@@ -202,21 +212,20 @@ describe("archiveOldReadings", () => {
   });
 
   it("keeps the latest bill's closing reading, which opens the next bill", () => {
-    const data = seedReadings([reading("r1", isoMonthsAgo(9)), reading("r2", isoMonthsAgo(6)), reading("r3", isoMonthsAgo(1))]);
-    const bill = (id: string, opening: string, closing: string) => ({
-      id, customerId: "c1", meterId: "m1", tariffRateId: "t1", billingPeriodStart: "2025-01-01", billingPeriodEnd: "2025-02-01",
-      openingReadingId: opening, closingReadingId: closing, tariff1Usage: 0, tariff2Usage: 0, tariff1Cost: 0, tariff2Cost: 0,
-      standingCharge: 0, subtotal: 0, vat: 0, total: 0, status: "draft" as const, generatedAt: "2025-02-01T00:00:00.000Z",
-    });
-    data.bills = [bill("b1", "r1", "r2")];
-    writeData(data);
+    seedReadings([reading("r1", isoMonthsAgo(9)), reading("r2", isoMonthsAgo(6)), reading("r3", isoMonthsAgo(1))], "r2");
     expect(archiveOldReadings(3).archived).toBe(1);
     expect(readData().meterReadings.map(r => r.id)).toEqual(["r2", "r3"]);
   });
 
+  it("keeps old readings that are not billed yet", () => {
+    seedReadings([reading("r1", isoMonthsAgo(9)), reading("r2", isoMonthsAgo(6)), reading("r3", isoMonthsAgo(5))], "r1");
+    expect(archiveOldReadings(3).archived).toBe(0);
+    expect(readData().meterReadings.map(r => r.id)).toEqual(["r1", "r2", "r3"]);
+  });
+
   it("recovers from a corrupt archive file by rewriting it", () => {
     fs.writeFileSync(ARCHIVE_FILE, "not json", "utf-8");
-    seedReadings([reading("old", isoMonthsAgo(6))]);
+    seedReadings([reading("old", isoMonthsAgo(6)), reading("recent", isoMonthsAgo(1))], "recent");
     expect(archiveOldReadings(3).archived).toBe(1);
     expect(JSON.parse(fs.readFileSync(ARCHIVE_FILE, "utf-8"))).toHaveLength(1);
   });
