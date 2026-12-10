@@ -201,6 +201,19 @@ describe("archiveOldReadings", () => {
     expect(readData().meterReadings).toHaveLength(1);
   });
 
+  it("keeps the latest bill's closing reading, which opens the next bill", () => {
+    const data = seedReadings([reading("r1", isoMonthsAgo(9)), reading("r2", isoMonthsAgo(6)), reading("r3", isoMonthsAgo(1))]);
+    const bill = (id: string, opening: string, closing: string) => ({
+      id, customerId: "c1", meterId: "m1", tariffRateId: "t1", billingPeriodStart: "2025-01-01", billingPeriodEnd: "2025-02-01",
+      openingReadingId: opening, closingReadingId: closing, tariff1Usage: 0, tariff2Usage: 0, tariff1Cost: 0, tariff2Cost: 0,
+      standingCharge: 0, subtotal: 0, vat: 0, total: 0, status: "draft" as const, generatedAt: "2025-02-01T00:00:00.000Z",
+    });
+    data.bills = [bill("b1", "r1", "r2")];
+    writeData(data);
+    expect(archiveOldReadings(3).archived).toBe(1);
+    expect(readData().meterReadings.map(r => r.id)).toEqual(["r2", "r3"]);
+  });
+
   it("recovers from a corrupt archive file by rewriting it", () => {
     fs.writeFileSync(ARCHIVE_FILE, "not json", "utf-8");
     seedReadings([reading("old", isoMonthsAgo(6))]);

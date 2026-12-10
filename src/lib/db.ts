@@ -405,28 +405,32 @@ export function archiveOldReadings(months: number): { archived: number; archiveF
   cutoff.setMonth(cutoff.getMonth() - months);
   const cutoffStr = serverDate(cutoff);
 
-  const data = readData();
-  const toArchive = data.meterReadings.filter(r => r.readingDate.substring(0, 10) < cutoffStr);
-  const toKeep   = data.meterReadings.filter(r => r.readingDate.substring(0, 10) >= cutoffStr);
+  return updateData((data) => {
+    // Each meter's latest bill closing reading opens its next bill, so it is never archived.
+    const nextOpenings = new Set(data.bills.flatMap(b => b.meterId
+      ? [nextBillStart(data, b.customerId, b.meterId, []).latestBill?.closingReadingId] : []));
+    const archivable = (r: MeterReading) => r.readingDate.substring(0, 10) < cutoffStr && !nextOpenings.has(r.id);
+    const toArchive = data.meterReadings.filter(archivable);
+    const toKeep   = data.meterReadings.filter(r => !archivable(r));
 
-  if (toArchive.length === 0) return { archived: 0, archiveFile: ARCHIVE_FILE };
+    if (toArchive.length === 0) return { archived: 0, archiveFile: ARCHIVE_FILE };
 
-  // Load existing archive and deduplicate by id
-  let existing: MeterReading[] = [];
-  if (fs.existsSync(ARCHIVE_FILE)) {
-    try { existing = JSON.parse(fs.readFileSync(ARCHIVE_FILE, "utf-8")); } catch { /* ignore */ }
-  }
-  const existingIds = new Set(existing.map(r => r.id));
-  const newEntries  = toArchive.filter(r => !existingIds.has(r.id));
+    // Load existing archive and deduplicate by id
+    let existing: MeterReading[] = [];
+    if (fs.existsSync(ARCHIVE_FILE)) {
+      try { existing = JSON.parse(fs.readFileSync(ARCHIVE_FILE, "utf-8")); } catch { /* ignore */ }
+    }
+    const existingIds = new Set(existing.map(r => r.id));
+    const newEntries  = toArchive.filter(r => !existingIds.has(r.id));
 
-  const archiveTmp = `${ARCHIVE_FILE}.tmp`;
-  fs.writeFileSync(archiveTmp, JSON.stringify([...existing, ...newEntries], null, 2), "utf-8");
-  fs.renameSync(archiveTmp, ARCHIVE_FILE);
+    const archiveTmp = `${ARCHIVE_FILE}.tmp`;
+    fs.writeFileSync(archiveTmp, JSON.stringify([...existing, ...newEntries], null, 2), "utf-8");
+    fs.renameSync(archiveTmp, ARCHIVE_FILE);
 
-  data.meterReadings = toKeep;
-  writeData(data);
+    data.meterReadings = toKeep;
 
-  return { archived: newEntries.length, archiveFile: ARCHIVE_FILE };
+    return { archived: newEntries.length, archiveFile: ARCHIVE_FILE };
+  });
 }
 
 /** Where the meter's next bill starts. The opening reading is the latest bill closing reading
