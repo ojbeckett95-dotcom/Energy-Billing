@@ -7,8 +7,9 @@ import { applyMeterOffsets, hasOffsets } from "./src/lib/meter-offsets";
 import { addAutoReading, checkReadingSanity, latestReadingForMeter, mapWithConcurrency, mergeMeterFailures } from "./src/lib/readings";
 import { generateBillPDF } from "./src/lib/pdf-generator";
 import { compareReadingDates, readingDateWithin, readingTime, serverDate, toServerTime } from "./src/lib/reading-dates";
+import { shouldBillCustomer } from "./src/lib/billing";
 import { sendBillEmail, sendBillEmailFailureNotification } from "./src/lib/email";
-import type { Bill, MeterReading, Customer, SchedulerSettings, TariffRate, AppData, Meter } from "./src/lib/types";
+import type { Bill, MeterReading, Customer, TariffRate, AppData, Meter } from "./src/lib/types";
 
 const CHECK_INTERVAL_MS = 60_000; // check every minute
 const POLL_CONCURRENCY = 10;      // meters read/written at the same time
@@ -208,40 +209,6 @@ async function runNightRateSync() {
     }
   });
   console.log(`[scheduler] Night rate sync done: ${ok}/${meters.length} succeeded`);
-}
-
-// Determine whether a customer should be auto-billed right now.
-// Falls back to global SchedulerSettings when customer has no custom schedule.
-function shouldBillCustomer(customer: Customer, settings: SchedulerSettings, today: Date, todayStr: string): boolean {
-  if (customer.autoBillingEnabled === false) return false;
-
-  const mode = customer.billingMode ?? settings.autoBillingMode ?? "day-of-month";
-  const lastRun = customer.lastAutoBilledAt;
-
-  if (mode === "weekly") {
-    const dayOfWeek = customer.billingDayOfWeek ?? 1; // default Monday
-    if (today.getDay() !== dayOfWeek) return false;
-    if (lastRun) {
-      const daysSince = (today.getTime() - new Date(lastRun).getTime()) / (1000 * 60 * 60 * 24);
-      if (daysSince < 6) return false; // prevent double-billing on same week
-    }
-    return true;
-  }
-
-  if (mode === "interval-days") {
-    const intervalDays = customer.billingIntervalDays ?? settings.autoBillingIntervalDays ?? 30;
-    if (!lastRun) return true;
-    const daysSinceLast = (today.getTime() - new Date(lastRun).getTime()) / (1000 * 60 * 60 * 24);
-    return daysSinceLast >= intervalDays;
-  }
-
-  // day-of-month
-  const billingDay = customer.billingDayOfMonth ?? settings.autoBillingDayOfMonth;
-  const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
-  const effectiveBillingDay = Math.min(billingDay, daysInMonth);
-  const billingDayThisMonth = new Date(today.getFullYear(), today.getMonth(), effectiveBillingDay);
-  const billingDayStr = serverDate(billingDayThisMonth);
-  return today >= billingDayThisMonth && (!lastRun || lastRun < billingDayStr);
 }
 
 async function runAutoBilling() {

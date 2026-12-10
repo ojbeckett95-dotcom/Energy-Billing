@@ -1,4 +1,5 @@
-import type { MeterReading, TariffRate } from "./types";
+import type { Customer, MeterReading, SchedulerSettings, TariffRate } from "./types";
+import { serverDate } from "./reading-dates";
 
 /** The monetary part of a bill, shared by manual billing, "bill now" and the scheduler. */
 export interface BillCharges {
@@ -69,4 +70,41 @@ export function calculateBillCharges(
     vat,
     total: subtotal + vat,
   };
+}
+
+/** Days from a server date (or the date part of a timestamp) to another server date. */
+function daysBetween(from: string, to: string): number {
+  return (Date.parse(to.substring(0, 10)) - Date.parse(from.substring(0, 10))) / MS_PER_DAY;
+}
+
+// Determine whether a customer should be auto-billed right now.
+// Falls back to global SchedulerSettings when customer has no custom schedule.
+export function shouldBillCustomer(customer: Customer, settings: SchedulerSettings, today: Date, todayStr: string): boolean {
+  if (customer.autoBillingEnabled === false) return false;
+
+  const mode = customer.billingMode ?? settings.autoBillingMode ?? "day-of-month";
+  const lastRun = customer.lastAutoBilledAt;
+
+  if (mode === "weekly") {
+    const dayOfWeek = customer.billingDayOfWeek ?? 1; // default Monday
+    if (today.getDay() !== dayOfWeek) return false;
+    if (lastRun) {
+      if (daysBetween(lastRun, todayStr) < 6) return false; // prevent double-billing on same week
+    }
+    return true;
+  }
+
+  if (mode === "interval-days") {
+    const intervalDays = customer.billingIntervalDays ?? settings.autoBillingIntervalDays ?? 30;
+    if (!lastRun) return true;
+    return daysBetween(lastRun, todayStr) >= intervalDays;
+  }
+
+  // day-of-month
+  const billingDay = customer.billingDayOfMonth ?? settings.autoBillingDayOfMonth;
+  const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+  const effectiveBillingDay = Math.min(billingDay, daysInMonth);
+  const billingDayThisMonth = new Date(today.getFullYear(), today.getMonth(), effectiveBillingDay);
+  const billingDayStr = serverDate(billingDayThisMonth);
+  return today >= billingDayThisMonth && (!lastRun || lastRun < billingDayStr);
 }
